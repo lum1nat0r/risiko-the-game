@@ -48,6 +48,12 @@ pub fn apply_action(mut s: risiko.state.GameState, action: Action) -> ActionResu
             _ => return err("Confirm or cancel the dice roll first"),
         }
     }
+    // When server-side dice are enabled, ResolveAttack (client-supplied
+    // dice values) is rejected — only RollDice -> ConfirmDice is allowed.
+    // confirm_dice calls resolve_attack internally, bypassing this guard.
+    if s.server_dice && action is .ResolveAttack { .. } {
+        return err("Server-side dice are enabled — use RollDice instead")
+    }
     match action {
         .PlaceArmy { territory } => place_army(mut s, territory),
         .Reinforce { territory } => reinforce(mut s, territory),
@@ -928,6 +934,40 @@ test "roll_dice rejects invalid dice counts" {
     // Zero dice rejected
     let r2 = apply_action(mut s, .RollDice { attacker_count: 0, defender_count: 1 })
     assert !r2.success
+}
+
+test "ResolveAttack rejected when server_dice enabled" {
+    let s = new_test_state()
+    s.server_dice = true
+    s.phase = .Attack
+    s.current_player = 0
+    s.attack_from = .Some(0)
+    s.attack_to = .Some(1)
+    s.territories[0].owner = 0
+    s.territories[0].armies = 5
+    s.territories[1].owner = 1
+    s.territories[1].armies = 3
+    let r = apply_action(mut s, .ResolveAttack { attacker_dice: [6, 6, 6], defender_dice: [1, 1] })
+    assert !r.success
+    let r2 = apply_action(mut s, .RollDice { attacker_count: 3, defender_count: 2 })
+    assert r2.success
+    let r3 = apply_action(mut s, .ConfirmDice)
+    assert r3.success
+}
+
+test "ResolveAttack works when server_dice disabled" {
+    let s = new_test_state()
+    s.server_dice = false
+    s.phase = .Attack
+    s.current_player = 0
+    s.attack_from = .Some(0)
+    s.attack_to = .Some(1)
+    s.territories[0].owner = 0
+    s.territories[0].armies = 5
+    s.territories[1].owner = 1
+    s.territories[1].armies = 3
+    let r = apply_action(mut s, .ResolveAttack { attacker_dice: [6], defender_dice: [1] })
+    assert r.success
 }
 
 test "fortify only once per turn" {
