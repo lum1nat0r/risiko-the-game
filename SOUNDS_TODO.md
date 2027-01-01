@@ -28,17 +28,25 @@ Canvas-Overlay (Particles-Modul in game.js):
 - blood test: 39/39 passed
 - node --check game.js: OK
 
-## Kategorie 2: UI-Feedback (OFFEN)
-| # | Event | Sound-Idee |
-|---|---|---|
-| 15 | Ungültige Aktion (success: false) | Error-Blep / tiefes "Uh-uh" |
-| 16 | Gebiet auswählbar (Hover über gültigem Ziel) | Ganz leises Tick (optional, abschaltbar) |
-| 17 | Gebiet ausgewählt (Klick auf eigenes Gebiet) | Auswahl-Klick |
-| 18 | Modal öffnen (Karten, Mission, Würfel) | Dezentes "Aufpoppen" |
-| 19 | Modal schließen | Dezentes "Zuklickern" |
-| 20 | Warnung (must_trade, must_trade_now) | Attention-Ton (zweimal piepen) |
-| 21 | Undo (undoLastAction) | Rückwärts-Spul-Ton |
-| 22 | Speichern/Laden | Kurzbestätigungs-Ton |
+## Kategorie 2: UI-Feedback (ERLEDIGT)
+
+Alle Sounds synthetisiert via Web Audio API (Oszillatoren) in der Sound-Modul in game.js — keine externen Dateien nötig. Ein "tone()"-Helper erzeugt Frequenzen mit optionalem Slide.
+
+| # | Event | Umsetzung | Wo |
+|---|---|---|---|
+| 15 | Ungültige Aktion (success: false) | error.wav (existierte bereits) | playActionEffects() |
+| 16 | Gebiet auswählbar (Hover) | uiTick() — 2400Hz Square, 30ms, sehr leise | drawTerritory() mouseenter |
+| 17 | Gebiet ausgewählt | uiSelect() — 700→350Hz Sink | handleAttackSelect(), handleFortifySelect() |
+| 18 | Modal öffnen | modalOpen() — 300→600Hz Rise | alle open*Modal() + showNotif() |
+| 19 | Modal schließen | modalClose() — 600→250Hz Fall | alle close*Modal() + Submit/Cancel-Handler |
+| 20 | Warnung (must_trade) | warning() — 2x 880Hz Square-Beep | renderFooter() |
+| 21 | Undo | undo() — 900→180Hz Sawtooth-Rewind | undoLastAction() |
+| 22 | Speichern/Laden | confirm() — 660Hz + 990Hz Doppelton | saveGame(), loadGame() |
+
+### Verifiziert
+- node --check game.js: OK
+- blood check: OK
+- blood test: 39/39 passed
 
 ## Kategorie 3: Ambient & Musik (OFFEN)
 | # | Event | Idee |

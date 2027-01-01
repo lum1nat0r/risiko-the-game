@@ -99,6 +99,24 @@ const Sound = (() => {
         src.start();
     }
 
+    // Synthesized UI tone (no file needed). Optional freq slide for sweeps.
+    function tone(freq, dur, type, vol, slideTo, delay) {
+        if (muted) return;
+        const c = ensureCtx();
+        if (!c) return;
+        const t = c.currentTime + (delay || 0);
+        const osc = c.createOscillator();
+        const gain = c.createGain();
+        osc.type = type || 'sine';
+        osc.frequency.setValueAtTime(freq, t);
+        if (slideTo) osc.frequency.exponentialRampToValueAtTime(slideTo, t + dur);
+        gain.gain.setValueAtTime(vol || 0.12, t);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
+        osc.connect(gain).connect(c.destination);
+        osc.start(t);
+        osc.stop(t + dur);
+    }
+
     return {
         get muted() { return muted; },
         loadAll,
@@ -122,6 +140,14 @@ const Sound = (() => {
         eliminated()  { play('eliminated'); },
         victory()     { play('victory'); },
         error()       { play('error', 0.8); },
+        // --- Category 2: synthesized UI feedback (Web Audio API, no files) ---
+        uiTick()      { tone(2400, 0.03, 'square', 0.025); },
+        uiSelect()    { tone(700, 0.06, 'sine', 0.12, 350); },
+        modalOpen()   { tone(300, 0.09, 'sine', 0.1, 600); },
+        modalClose()  { tone(600, 0.07, 'sine', 0.1, 250); },
+        warning()     { tone(880, 0.12, 'square', 0.08); tone(880, 0.12, 'square', 0.08, null, 0.18); },
+        undo()        { tone(900, 0.18, 'sawtooth', 0.07, 180); },
+        confirm()     { tone(660, 0.07, 'sine', 0.1); tone(990, 0.1, 'sine', 0.1, null, 0.08); },
     };
 })();
 
@@ -422,6 +448,7 @@ document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('new-game').addEventListener('click', () => location.reload());
     document.getElementById('dice-submit').addEventListener('click', submitDice);
     document.getElementById('dice-cancel').addEventListener('click', () => {
+        Sound.modalClose();
         document.getElementById('dice-modal').classList.add('hidden');
     });
     document.getElementById('dice-count-next').addEventListener('click', diceCountNext);
@@ -431,6 +458,7 @@ document.addEventListener('DOMContentLoaded', () => {
     });
     document.getElementById('fortify-submit').addEventListener('click', submitFortify);
     document.getElementById('fortify-cancel').addEventListener('click', () => {
+        Sound.modalClose();
         document.getElementById('fortify-modal').classList.add('hidden');
         sendAction({ EndFortify: null });
     });
@@ -440,6 +468,7 @@ document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('trade-submit').addEventListener('click', submitTrade);
     document.getElementById('missions-info').addEventListener('click', openMissionsModal);
     document.getElementById('missions-close').addEventListener('click', () => {
+        Sound.modalClose();
         document.getElementById('missions-modal').classList.add('hidden');
     });
     document.getElementById('occupy-submit').addEventListener('click', submitOccupy);
@@ -450,6 +479,7 @@ document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('mission-hide').addEventListener('click', closeMissionView);
     document.getElementById('notif-modal').addEventListener('click', closeNotif);
     document.getElementById('claim-cancel').addEventListener('click', () => {
+        Sound.modalClose();
         document.getElementById('claim-modal').classList.add('hidden');
     });
     document.getElementById('claim-confirm').addEventListener('click', () => {
@@ -458,6 +488,7 @@ document.addEventListener('DOMContentLoaded', () => {
     });
     document.getElementById('load-file').addEventListener('change', loadGame);
     document.getElementById('log-close').addEventListener('click', () => {
+        Sound.modalClose();
         document.getElementById('log-modal').classList.add('hidden');
     });
     buildMissionsList();
@@ -467,6 +498,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
 function openLogModal() {
     if (!gameState) return;
+    Sound.modalOpen();
     const container = document.getElementById('log-entries');
     container.innerHTML = '';
     for (let i = gameState.log.length - 1; i >= 0; i--) {
@@ -481,6 +513,7 @@ function openLogModal() {
 
 function saveGame() {
     if (!gameState) return;
+    Sound.confirm();
     const json = JSON.stringify(gameState, null, 2);
     const blob = new Blob([json], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -505,6 +538,7 @@ function loadGame(event) {
             }
             gameState = state;
             previousState = null;
+            Sound.confirm();
             document.getElementById('setup-screen').classList.add('hidden');
             document.getElementById('game-screen').classList.remove('hidden');
             render();
@@ -1226,6 +1260,9 @@ function drawTerritory(svg, t) {
         g.appendChild(armies);
     }
     g.addEventListener('click', () => onTerritoryClick(t.id));
+    g.addEventListener('mouseenter', () => {
+        if (getTargetHighlight(t.id)) Sound.uiTick();
+    });
     svg.appendChild(g);
 }
 
@@ -1265,10 +1302,12 @@ function renderFooter() {
         if (gameState.must_trade_now) {
             msgEl.textContent = 'Du musst zuerst Karten-Sets eintauschen!';
             msgEl.className = 'warning';
+            Sound.warning();
             addButton(buttonsEl, 'Karten eintauschen', () => openCardsModal(), 'btn-action btn-danger');
         } else if (gameState.must_trade) {
             msgEl.textContent = 'Du hast 5+ Karten: Du musst mindestens ein Set eintauschen!';
             msgEl.className = 'warning';
+            Sound.warning();
             addButton(buttonsEl, 'Karten (' + player.cards.length + ')', () => openCardsModal(), 'btn-action btn-danger');
         } else if (player.armies_available > 0) {
             msgEl.textContent = 'Platziere ' + player.armies_available + ' Armeen auf deinen Gebieten';
@@ -1364,6 +1403,7 @@ function handleAttackSelect(territoryId) {
         if (state.owner === currentPlayer && state.armies >= 2) {
             attackFrom = territoryId;
             selectedTerritory = territoryId;
+            Sound.uiSelect();
             render();
         }
     } else {
@@ -1379,6 +1419,7 @@ function handleAttackSelect(territoryId) {
         } else if (state.owner === currentPlayer && state.armies >= 2) {
             attackFrom = territoryId;
             selectedTerritory = territoryId;
+            Sound.uiSelect();
             render();
         }
     }
@@ -1393,6 +1434,7 @@ function handleFortifySelect(territoryId) {
         if (state.armies >= 2) {
             fortifyFrom = territoryId;
             selectedTerritory = territoryId;
+            Sound.uiSelect();
             render();
         }
     } else {
@@ -1412,6 +1454,7 @@ function handleFortifySelect(territoryId) {
 // === Dice Modal ===
 
 function showDiceModal() {
+    Sound.modalOpen();
     const from = gameState.attack_from;
     const to = gameState.attack_to;
     maxAttackerDice = Math.min(3, gameState.territories[from].armies - 1);
@@ -1574,6 +1617,7 @@ function submitDice() {
 // === Fortify Modal ===
 
 function showFortifyModal() {
+    Sound.modalOpen();
     const from = gameState.fortify_from;
     const to = gameState.fortify_to;
     const maxArmies = gameState.territories[from].armies - 1;
@@ -1593,6 +1637,7 @@ function showFortifyModal() {
 
 function submitFortify() {
     const armies = parseInt(document.getElementById('fortify-armies').value);
+    Sound.modalClose();
     document.getElementById('fortify-modal').classList.add('hidden');
     sendAction({ ResolveFortify: { armies: armies } });
 }
@@ -1600,6 +1645,7 @@ function submitFortify() {
 // === Card Modal (privacy screen + trading) ===
 
 function openCardsModal() {
+    Sound.modalOpen();
     cardsRevealed = false;
     selectedCards = [];
     const player = gameState.players[gameState.current_player];
@@ -1616,6 +1662,7 @@ function openCardsModal() {
 
 function closeCardsModal() {
     if (gameState.must_trade_now) return;
+    Sound.modalClose();
     document.getElementById('cards-modal').classList.add('hidden');
     cardsRevealed = false;
     selectedCards = [];
@@ -1631,6 +1678,7 @@ function revealCards() {
 
 function hideCards() {
     if (gameState.must_trade_now) return;
+    Sound.modalClose();
     cardsRevealed = false;
     selectedCards = [];
     document.getElementById('cards-modal').classList.add('hidden');
@@ -1750,10 +1798,12 @@ function buildMissionsList() {
 }
 
 function openMissionsModal() {
+    Sound.modalOpen();
     document.getElementById('missions-modal').classList.remove('hidden');
 }
 
 function openClaimModal() {
+    Sound.modalOpen();
     const player = gameState.players[gameState.current_player];
     document.getElementById('claim-text').textContent =
         player.name + ', die App prüft, ob deine Geheimmission erfüllt ist. ' +
@@ -1789,6 +1839,7 @@ function maybeShowOccupyModal() {
 
 function submitOccupy() {
     const armies = parseInt(document.getElementById('occupy-armies').value);
+    Sound.modalClose();
     document.getElementById('occupy-modal').classList.add('hidden');
     sendAction({ OccupyTerritory: { armies: armies } });
 }
@@ -1823,11 +1874,13 @@ function renderDiceResult(containerId, dice, side) {
 }
 
 function submitDiceConfirm() {
+    Sound.modalClose();
     document.getElementById('dice-confirm-modal').classList.add('hidden');
     sendAction('ConfirmDice');
 }
 
 function cancelDiceConfirm() {
+    Sound.modalClose();
     document.getElementById('dice-confirm-modal').classList.add('hidden');
     sendAction('CancelDice');
 }
@@ -1859,6 +1912,7 @@ function missionText(m) {
 }
 
 function openMissionView() {
+    Sound.modalOpen();
     const player = gameState.players[gameState.current_player];
     document.getElementById('mission-confirm-text').textContent =
         'Willst du die Geheimmission von ' + player.name + ' wirklich anzeigen? ' +
@@ -1902,6 +1956,7 @@ function confirmMissionReveal() {
 }
 
 function closeMissionView() {
+    Sound.modalClose();
     document.getElementById('mission-view-modal').classList.add('hidden');
     document.getElementById('mission-confirm').classList.remove('hidden');
     document.getElementById('mission-revealed').classList.add('hidden');
@@ -1948,6 +2003,7 @@ function notifTaskText(s) {
 }
 
 function showNotif(title, text, color) {
+    Sound.modalOpen();
     const modal = document.getElementById('notif-modal');
     const content = document.getElementById('notif-content');
     document.getElementById('notif-title').textContent = title;
@@ -1963,6 +2019,7 @@ function showNotif(title, text, color) {
 }
 
 function closeNotif() {
+    Sound.modalClose();
     document.getElementById('notif-modal').classList.add('hidden');
 }
 
@@ -2165,6 +2222,7 @@ async function sendAction(action, onSuccess, showResult) {
 
 function undoLastAction() {
     if (!previousState) return;
+    Sound.undo();
     gameState = previousState;
     previousState = null;
     selectedTerritory = null;
