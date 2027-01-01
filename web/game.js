@@ -1,6 +1,6 @@
 // Risiko - Game Frontend
 
-const BUILD_VERSION = '2024-save-load';
+const BUILD_VERSION = '2024-dice-confirm';
 
 window.addEventListener('error', (e) => {
     const msgEl = document.getElementById('message');
@@ -102,6 +102,8 @@ document.addEventListener('DOMContentLoaded', () => {
         document.getElementById('missions-modal').classList.add('hidden');
     });
     document.getElementById('occupy-submit').addEventListener('click', submitOccupy);
+    document.getElementById('dice-confirm-submit').addEventListener('click', submitDiceConfirm);
+    document.getElementById('dice-confirm-cancel').addEventListener('click', cancelDiceConfirm);
     document.getElementById('mission-reveal-confirm').addEventListener('click', confirmMissionReveal);
     document.getElementById('mission-reveal-cancel').addEventListener('click', closeMissionView);
     document.getElementById('mission-hide').addEventListener('click', closeMissionView);
@@ -231,6 +233,7 @@ function render() {
     checkGameOver();
     maybeForceTradeModal();
     maybeShowOccupyModal();
+    maybeShowDiceConfirmModal();
 }
 
 function renderHeader() {
@@ -886,6 +889,7 @@ function addButton(container, text, onClick, className) {
 function onTerritoryClick(territoryId) {
     if (!gameState) return;
     if (gameState.pending_move) return;
+    if (gameState.pending_dice) return;
     const phase = gameState.phase;
     const state = gameState.territories[territoryId];
     const currentPlayer = gameState.current_player;
@@ -1034,11 +1038,10 @@ function diceCountNext() {
     }
     if (gameState.server_dice) {
         // Server rolls the dice — send only the counts.
+        // Result is shown in the confirm modal (maybeShowDiceConfirmModal).
         document.getElementById('dice-modal').classList.add('hidden');
         sendAction(
-            { RollDice: { attacker_count: attackerDiceCount, defender_count: defenderDiceCount } },
-            null,
-            true
+            { RollDice: { attacker_count: attackerDiceCount, defender_count: defenderDiceCount } }
         );
         return;
     }
@@ -1362,6 +1365,31 @@ function submitOccupy() {
     sendAction({ OccupyTerritory: { armies: armies } });
 }
 
+// === Dice Confirm (server-side dice: show result, then confirm) ===
+
+function maybeShowDiceConfirmModal() {
+    if (!gameState || !gameState.pending_dice) {
+        document.getElementById('dice-confirm-modal').classList.add('hidden');
+        return;
+    }
+    const pd = gameState.pending_dice;
+    const modal = document.getElementById('dice-confirm-modal');
+    if (!modal.classList.contains('hidden')) return;
+    document.getElementById('dice-confirm-info').textContent =
+        'Angreifer: [' + pd.attacker.join(', ') + ']  vs  Verteidiger: [' + pd.defender.join(', ') + ']';
+    modal.classList.remove('hidden');
+}
+
+function submitDiceConfirm() {
+    document.getElementById('dice-confirm-modal').classList.add('hidden');
+    sendAction('ConfirmDice');
+}
+
+function cancelDiceConfirm() {
+    document.getElementById('dice-confirm-modal').classList.add('hidden');
+    sendAction('CancelDice');
+}
+
 // === Mission view (with misclick protection) ===
 
 function missionText(m) {
@@ -1443,7 +1471,7 @@ function closeMissionView() {
 // attack info into its own text, so popups never stack.
 
 function notifCanPlace(s) {
-    if (!s || s.pending_move || s.must_trade_now) return false;
+    if (!s || s.pending_move || s.pending_dice || s.must_trade_now) return false;
     if (s.phase !== 'Setup' && s.phase !== 'SetupPlace' && s.phase !== 'Reinforce') return false;
     return s.players[s.current_player].armies_available > 0;
 }
@@ -1498,7 +1526,7 @@ function closeNotif() {
 
 function maybeShowNotif(prev, curr, action) {
     if (!curr || curr.phase === 'GameOver') return;
-    if (curr.pending_move || curr.must_trade_now) return; // occupy/cards modal has priority
+    if (curr.pending_move || curr.pending_dice || curr.must_trade_now) return; // occupy/dice/cards modal has priority
     const player = curr.players[curr.current_player];
     const playerChanged = !prev || prev.current_player !== curr.current_player;
     if (playerChanged) {

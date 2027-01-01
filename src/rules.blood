@@ -8,6 +8,8 @@ pub enum Action {
     StartAttack { from: u8, to: u8 },
     ResolveAttack { attacker_dice: Vec<u8>, defender_dice: Vec<u8> },
     RollDice { attacker_count: u8, defender_count: u8 },
+    ConfirmDice,
+    CancelDice,
     OccupyTerritory { armies: u8 },
     EndAttack,
     CancelAttack,
@@ -39,6 +41,13 @@ pub fn apply_action(mut s: risiko.state.GameState, action: Action) -> ActionResu
             _ => return err("Occupy the conquered territory first"),
         }
     }
+    if s.pending_dice is .Some(_) {
+        match action {
+            .ConfirmDice => return confirm_dice(mut s),
+            .CancelDice => return cancel_dice(mut s),
+            _ => return err("Confirm or cancel the dice roll first"),
+        }
+    }
     match action {
         .PlaceArmy { territory } => place_army(mut s, territory),
         .Reinforce { territory } => reinforce(mut s, territory),
@@ -46,6 +55,8 @@ pub fn apply_action(mut s: risiko.state.GameState, action: Action) -> ActionResu
         .StartAttack { from, to } => start_attack(mut s, from, to),
         .ResolveAttack { attacker_dice, defender_dice } => resolve_attack(mut s, attacker_dice, defender_dice),
         .RollDice { attacker_count, defender_count } => roll_dice(mut s, attacker_count, defender_count),
+        .ConfirmDice => confirm_dice(mut s),
+        .CancelDice => cancel_dice(mut s),
         .OccupyTerritory { armies } => occupy_territory(mut s, armies),
         .EndAttack => end_attack(mut s),
         .CancelAttack => cancel_attack(mut s),
@@ -273,9 +284,9 @@ priv fn start_attack(mut s: risiko.state.GameState, from: u8, to: u8) -> ActionR
     ok("Attack started")
 }
 
-// Server-side dice rolling: client sends only the dice counts, the server
-// generates random values and resolves the attack. Used when server_dice
-// is enabled in the game state.
+// Server-side dice rolling, two-phase: RollDice generates and stores the
+// values in pending_dice; ConfirmDice resolves the attack with them.
+// This lets the player see the roll before committing to it.
 priv fn roll_dice(mut s: risiko.state.GameState, attacker_count: u8, defender_count: u8) -> ActionResult {
     if s.phase != .Attack {
         return err("Not in attack phase")
@@ -315,12 +326,41 @@ priv fn roll_dice(mut s: risiko.state.GameState, attacker_count: u8, defender_co
     }
     let att_str = std.text.join(att_parts, ",")
     let def_str = std.text.join(def_parts, ",")
-    s.log.push("Dice roll: Attacker [${att_str}] vs Defender [${def_str}]")
-    let result = resolve_attack(mut s, attacker_dice, defender_dice)
-    ActionResult {
-        success: result.success,
-        message: "Würfel: Angreifer [${att_str}] vs Verteidiger [${def_str}] — ${result.message}",
+    s.pending_dice = .Some(risiko.state.PendingDice {
+        attacker: attacker_dice,
+        defender: defender_dice,
+    })
+    ok("Würfel: Angreifer [${att_str}] vs Verteidiger [${def_str}]")
+}
+
+// Resolve the attack with the dice values stored by roll_dice.
+priv fn confirm_dice(mut s: risiko.state.GameState) -> ActionResult {
+    let .Some(pd) = s.pending_dice else {
+        return err("No pending dice roll")
     }
+    let pd = pd.clone()
+    s.pending_dice = .None
+    let att_parts: Vec<str> = []
+    for d in pd.attacker {
+        att_parts.push("${d}")
+    }
+    let def_parts: Vec<str> = []
+    for d in pd.defender {
+        def_parts.push("${d}")
+    }
+    let att_str = std.text.join(att_parts, ",")
+    let def_str = std.text.join(def_parts, ",")
+    s.log.push("Dice roll: Attacker [${att_str}] vs Defender [${def_str}]")
+    resolve_attack(mut s, pd.attacker, pd.defender)
+}
+
+// Discard the pending dice roll without resolving the attack.
+priv fn cancel_dice(mut s: risiko.state.GameState) -> ActionResult {
+    if s.pending_dice is .None {
+        return err("No pending dice roll")
+    }
+    s.pending_dice = .None
+    ok("Würfelwurf verworfen")
 }
 
 priv fn resolve_attack(mut s: risiko.state.GameState, attacker_dice: Vec<u8>, defender_dice: Vec<u8>) -> ActionResult {
@@ -799,7 +839,7 @@ test "end_attack from reinforce goes to fortify" {
     assert s.phase == .Fortify
 }
 
-test "roll_dice generates valid values and resolves attack" {
+test "roll_dice stores pending dice without resolving" {
     let s = new_test_state()
     s.phase = .Attack
     s.current_player = 0
@@ -811,7 +851,30 @@ test "roll_dice generates valid values and resolves attack" {
     s.territories[1].armies = 3
     let r = apply_action(mut s, .RollDice { attacker_count: 3, defender_count: 2 })
     assert r.success
-    // Dice values are logged
+    assert s.pending_dice is .Some(_)
+    // Attack not yet resolved - defender still has 3 armies
+    assert s.territories[1].armies == 3
+    // Other actions blocked while dice are pending
+    let blocked = apply_action(mut s, .EndAttack)
+    assert !blocked.success
+}
+
+test "confirm_dice resolves attack with stored values" {
+    let s = new_test_state()
+    s.phase = .Attack
+    s.current_player = 0
+    s.attack_from = .Some(0)
+    s.attack_to = .Some(1)
+    s.territories[0].owner = 0
+    s.territories[0].armies = 5
+    s.territories[1].owner = 1
+    s.territories[1].armies = 3
+    let r = apply_action(mut s, .RollDice { attacker_count: 3, defender_count: 2 })
+    assert r.success
+    let c = apply_action(mut s, .ConfirmDice)
+    assert c.success
+    assert s.pending_dice is .None
+    // Dice roll is now in the log
     let found = false
     for entry in s.log {
         if entry.contains("Dice roll:") {
@@ -819,6 +882,34 @@ test "roll_dice generates valid values and resolves attack" {
         }
     }
     assert found
+}
+
+test "cancel_dice discards pending roll" {
+    let s = new_test_state()
+    s.phase = .Attack
+    s.current_player = 0
+    s.attack_from = .Some(0)
+    s.attack_to = .Some(1)
+    s.territories[0].owner = 0
+    s.territories[0].armies = 5
+    s.territories[1].owner = 1
+    s.territories[1].armies = 3
+    let r = apply_action(mut s, .RollDice { attacker_count: 3, defender_count: 2 })
+    assert r.success
+    assert s.pending_dice is .Some(_)
+    let c = apply_action(mut s, .CancelDice)
+    assert c.success
+    assert s.pending_dice is .None
+    // Defender unchanged - attack was not resolved
+    assert s.territories[1].armies == 3
+    // No dice roll in log
+    let found = false
+    for entry in s.log {
+        if entry.contains("Dice roll:") {
+            found = true
+        }
+    }
+    assert !found
 }
 
 test "roll_dice rejects invalid dice counts" {
