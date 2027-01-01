@@ -1,6 +1,6 @@
 // Risiko - Game Frontend
 
-const BUILD_VERSION = '2024-dice-confirm';
+const BUILD_VERSION = '2024-undo';
 
 window.addEventListener('error', (e) => {
     const msgEl = document.getElementById('message');
@@ -22,6 +22,7 @@ let maxAttackerDice = 0;
 let maxDefenderDice = 0;
 let selectedCards = [];
 let cardsRevealed = false;
+let previousState = null; // for single-level undo
 
 const PHASE_NAMES = {
     "Setup": "Setup 1/2: Gebiete claimen",
@@ -146,6 +147,7 @@ function loadGame(event) {
                 return;
             }
             gameState = state;
+            previousState = null;
             document.getElementById('setup-screen').classList.add('hidden');
             document.getElementById('game-screen').classList.remove('hidden');
             render();
@@ -210,6 +212,7 @@ async function startGame() {
         const data = await response.json();
         if (data.success) {
             gameState = data.state;
+            previousState = null;
             document.getElementById('setup-screen').classList.add('hidden');
             document.getElementById('game-screen').classList.remove('hidden');
             render();
@@ -816,6 +819,9 @@ function renderFooter() {
         msgEl.textContent = gameState.log[gameState.log.length - 1];
     }
     addButton(buttonsEl, 'Speichern', () => saveGame(), 'btn-action btn-secondary');
+    if (previousState && phase !== 'GameOver') {
+        addButton(buttonsEl, 'Rückgängig', () => undoLastAction(), 'btn-action btn-secondary');
+    }
     if (phase === 'GameOver') return;
 
     // Mission mode: view + claim buttons
@@ -1555,6 +1561,8 @@ function maybeShowNotif(prev, curr, action) {
 
 async function sendAction(action, onSuccess, showResult) {
     try {
+        // Buffer current state for undo (only overwritten on success)
+        const stateBackup = JSON.parse(JSON.stringify(gameState));
         const response = await fetch('/api/action', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -1563,6 +1571,7 @@ async function sendAction(action, onSuccess, showResult) {
         const data = await response.json();
         if (data.success) {
             const prev = gameState;
+            previousState = stateBackup;
             gameState = data.state;
             selectedTerritory = null;
             attackFrom = null;
@@ -1582,6 +1591,16 @@ async function sendAction(action, onSuccess, showResult) {
     } catch (e) {
         showMessage('Fehler: ' + e.message);
     }
+}
+
+function undoLastAction() {
+    if (!previousState) return;
+    gameState = previousState;
+    previousState = null;
+    selectedTerritory = null;
+    attackFrom = null;
+    fortifyFrom = null;
+    render();
 }
 
 function showMessage(msg) {
