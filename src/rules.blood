@@ -401,13 +401,18 @@ priv fn draw_earned_card(mut s: risiko.state.GameState) {
 }
 
 priv fn end_attack(mut s: risiko.state.GameState) -> ActionResult {
+    if s.phase != .Reinforce && s.phase != .Attack && s.phase != .GameOver {
+        return err("Not in reinforce or attack phase")
+    }
     if s.must_trade_now {
         return err("You must trade in cards first")
     }
     draw_earned_card(mut s)
     s.attack_from = .None
     s.attack_to = .None
-    s.phase = .Fortify
+    if s.phase != .GameOver {
+        s.phase = .Fortify
+    }
     ok("Attack phase ended")
 }
 
@@ -683,10 +688,9 @@ test "card drawn on conquest at end attack" {
     assert e.success
     assert s.players[0].cards.len() == 1
     assert s.deck.len() == deck_before - 1
-    assert s.phase == .Fortify
-    let e2 = apply_action(mut s, .EndTurn)
-    assert e2.success
-    assert s.players[0].cards.len() == 1
+    // Last opponent eliminated -> check_winner already set GameOver.
+    // end_attack draws the card but does not override the GameOver phase.
+    assert s.phase == .GameOver
 }
 
 test "elimination transfers cards and forces trade at six" {
@@ -718,6 +722,29 @@ test "elimination transfers cards and forces trade at six" {
     assert t.success
     assert s.players[0].cards.len() == 4
     assert !s.must_trade_now
+}
+
+test "end_attack rejected outside reinforce/attack/gameover phase" {
+    let s = new_test_state()
+    s.phase = .Setup
+    let r = apply_action(mut s, .EndAttack)
+    assert !r.success
+    s.phase = .SetupPlace
+    let r2 = apply_action(mut s, .EndAttack)
+    assert !r2.success
+    s.phase = .Fortify
+    let r3 = apply_action(mut s, .EndAttack)
+    assert !r3.success
+}
+
+test "end_attack from reinforce goes to fortify" {
+    let s = new_test_state()
+    s.phase = .Reinforce
+    s.current_player = 0
+    s.players[0].armies_available = 0
+    let r = apply_action(mut s, .EndAttack)
+    assert r.success
+    assert s.phase == .Fortify
 }
 
 test "fortify only once per turn" {

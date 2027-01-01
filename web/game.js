@@ -1,6 +1,6 @@
 // Risiko - Game Frontend
 
-const BUILD_VERSION = '2024-dice-duplicates-fixed';
+const BUILD_VERSION = '2024-skip-attack-to-fortify';
 
 window.addEventListener('error', (e) => {
     const msgEl = document.getElementById('message');
@@ -804,6 +804,7 @@ function renderFooter() {
         } else {
             msgEl.textContent = 'Klicke dein Gebiet (min. 2 Armeen), dann ein Feindgebiet zum Angriff';
             addButton(buttonsEl, 'Karten (' + player.cards.length + ')', () => openCardsModal(), 'btn-action');
+            addButton(buttonsEl, 'Zur Bewegung', () => sendAction("EndAttack"), 'btn-action');
             addButton(buttonsEl, 'Zug beenden', () => sendAction("EndTurn"), 'btn-action');
         }
     } else if (phase === 'Attack') {
