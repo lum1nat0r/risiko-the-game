@@ -1,6 +1,6 @@
 // Risiko - Game Frontend
 
-const BUILD_VERSION = '2024-dim-all-invalid';
+const BUILD_VERSION = '2024-dice-duplicates-fixed';
 
 window.addEventListener('error', (e) => {
     const msgEl = document.getElementById('message');
@@ -993,30 +993,58 @@ function diceCountNext() {
     document.getElementById('dice-value-step').classList.remove('hidden');
 }
 
-// One row of value buttons 1-6. Click toggles a value in/out of the
-// selection (max = the count chosen in step 1). Note: each value can be
-// selected at most once, so duplicate dice values are not representable.
+// One counter row per die value 1-6: − [count] +. Duplicate values
+// (e.g. 6,6,5) are fully representable. The sum of all counters must
+// equal the dice count chosen in step 1.
 function renderDicePicker(containerId, dice, count) {
     const container = document.getElementById(containerId);
     container.innerHTML = '';
-    const row = document.createElement('div');
-    row.className = 'dice-row';
     for (let v = 1; v <= 6; v++) {
-        const btn = document.createElement('button');
-        btn.className = 'dice-btn' + (dice.includes(v) ? ' selected' : '');
-        btn.textContent = v;
-        btn.addEventListener('click', () => {
+        const row = document.createElement('div');
+        row.className = 'dice-counter-row';
+
+        const label = document.createElement('span');
+        label.className = 'dice-value-label';
+        label.textContent = v;
+        row.appendChild(label);
+
+        const minus = document.createElement('button');
+        minus.className = 'dice-btn dice-counter-btn';
+        minus.textContent = '−';
+        minus.addEventListener('click', () => {
             const idx = dice.indexOf(v);
             if (idx >= 0) {
                 dice.splice(idx, 1);
-            } else if (dice.length < count) {
-                dice.push(v);
+                renderDicePicker(containerId, dice, count);
             }
-            renderDicePicker(containerId, dice, count);
         });
-        row.appendChild(btn);
+        row.appendChild(minus);
+
+        const cnt = document.createElement('span');
+        cnt.className = 'dice-count';
+        cnt.textContent = dice.filter(d => d === v).length;
+        row.appendChild(cnt);
+
+        const plus = document.createElement('button');
+        plus.className = 'dice-btn dice-counter-btn';
+        plus.textContent = '+';
+        plus.addEventListener('click', () => {
+            if (dice.length < count) {
+                dice.push(v);
+                renderDicePicker(containerId, dice, count);
+            }
+        });
+        row.appendChild(plus);
+
+        container.appendChild(row);
     }
-    container.appendChild(row);
+    const remaining = count - dice.length;
+    const rem = document.createElement('div');
+    rem.className = 'dice-remaining';
+    rem.textContent = remaining > 0
+        ? 'Noch ' + remaining + ' Würfel zu vergeben'
+        : 'Alle Würfel vergeben';
+    container.appendChild(rem);
 }
 
 // Floating "-N" labels over both territories after a dice roll.

@@ -338,6 +338,42 @@ body {
     transform: scale(0.95);
 }
 
+.dice-counter-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 6px;
+}
+
+.dice-value-label {
+    width: 32px;
+    text-align: center;
+    font-size: 1.2rem;
+    font-weight: 700;
+    color: var(--text);
+}
+
+.dice-counter-btn {
+    width: 36px;
+    height: 36px;
+    font-size: 1.4rem;
+}
+
+.dice-count {
+    width: 32px;
+    text-align: center;
+    font-size: 1.1rem;
+    font-weight: 700;
+    color: var(--accent);
+}
+
+.dice-remaining {
+    margin-top: 8px;
+    font-size: 0.9rem;
+    color: var(--text-dim);
+    text-align: center;
+}
+
 .modal-buttons {
     display: flex;
     gap: 8px;
