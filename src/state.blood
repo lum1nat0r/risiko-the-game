@@ -335,22 +335,6 @@ pub fn draw_card(mut s: GameState) -> Option<u8> {
     .Some(card)
 }
 
-pub fn check_elimination(mut s: GameState) {
-    for i in 0..s.players.len() {
-        let has_territory = false
-        for t in s.territories {
-            if t.owner == i.to_u8() {
-                has_territory = true
-                break
-            }
-        }
-        if !has_territory && !s.players[i].eliminated {
-            s.players[i].eliminated = true
-            s.log.push("Player ${s.players[i].name} has been eliminated!")
-        }
-    }
-}
-
 pub fn check_winner(mut s: GameState) -> bool {
     let active_players: u8 = 0
     let last_active: u8 = 255
