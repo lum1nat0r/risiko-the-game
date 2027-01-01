@@ -595,9 +595,11 @@ function isDimmed(territoryId) {
     }
     if (isAttackSelecting()) {
         if (attackFrom === null) {
-            return state.owner !== cp;
+            return !(state.owner === cp && state.armies >= 2);
         }
-        return territoryId !== attackFrom && !(state.owner !== cp && areAdjacent(attackFrom, territoryId));
+        return territoryId !== attackFrom &&
+            !(state.owner !== cp && areAdjacent(attackFrom, territoryId)) &&
+            !(state.owner === cp && state.armies >= 2);
     }
     if (gameState.phase === 'Setup') return state.owner !== 255;
     if (gameState.phase === 'SetupPlace' || gameState.phase === 'Reinforce') return state.owner !== cp;
