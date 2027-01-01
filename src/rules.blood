@@ -586,6 +586,9 @@ priv fn end_turn(mut s: risiko.state.GameState) -> ActionResult {
     if s.phase == .GameOver {
         return err("Game is over")
     }
+    if s.phase == .Setup || s.phase == .SetupPlace {
+        return err("Cannot end turn during setup")
+    }
     if s.must_trade_now {
         return err("You must trade in cards first")
     }

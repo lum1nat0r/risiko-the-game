@@ -341,6 +341,7 @@ priv fn apply_debug_scenario(mut s: GameState, scenario: u8) {
         s.players[0].armies_available = reinforcement_count(s, 0)
         s.log.push("Debug-Szenario: Verstärkung (Armeen noch platzieren)")
     } else {
+        s.phase = .Attack
         s.players[0].armies_available = 0
         s.log.push("Debug-Szenario: Angriff (sofort angreifen)")
     }

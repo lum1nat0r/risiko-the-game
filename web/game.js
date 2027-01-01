@@ -322,7 +322,7 @@ const Particles = (() => {
                 ctx.fillRect(p.x - p.size / 2, p.y - p.size / 2, p.size, p.size * 0.6);
             } else {
                 ctx.beginPath();
-                ctx.arc(p.x, p.y, p.size * p.life, 0, Math.PI * 2);
+                ctx.arc(p.x, p.y, Math.max(0, p.size * p.life), 0, Math.PI * 2);
                 ctx.fill();
             }
         }
@@ -533,6 +533,7 @@ function saveGame() {
     a.download = 'risiko-save-' + Date.now() + '.json';
     a.click();
     URL.revokeObjectURL(url);
+    showMessage('Spielstand gespeichert.');
 }
 
 function loadGame(event) {
@@ -2137,7 +2138,7 @@ function playActionEffects(action, prev, curr, success) {
             Sound.conquer();
             // Big particle explosion at conquered territory
             if (prev && prev.pending_move) {
-                const t = prev.pending_move.territory;
+                const t = prev.pending_move.to;
                 const owner = curr.territories[t].owner;
                 const color = curr.players[owner] ? curr.players[owner].color : '#fff';
                 Particles.conquest(t, color);
