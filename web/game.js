@@ -1,6 +1,6 @@
 // Risiko - Game Frontend
 
-const BUILD_VERSION = '2024-undo';
+const BUILD_VERSION = '2024-log-viewer';
 
 window.addEventListener('error', (e) => {
     const msgEl = document.getElementById('message');
@@ -117,10 +117,27 @@ document.addEventListener('DOMContentLoaded', () => {
         sendAction("ClaimMission");
     });
     document.getElementById('load-file').addEventListener('change', loadGame);
+    document.getElementById('log-close').addEventListener('click', () => {
+        document.getElementById('log-modal').classList.add('hidden');
+    });
     buildMissionsList();
 });
 
 // === Save / Load ===
+
+function openLogModal() {
+    if (!gameState) return;
+    const container = document.getElementById('log-entries');
+    container.innerHTML = '';
+    for (let i = gameState.log.length - 1; i >= 0; i--) {
+        const entry = document.createElement('div');
+        entry.style.padding = '4px 0';
+        entry.style.borderBottom = '1px solid var(--border)';
+        entry.textContent = gameState.log[i];
+        container.appendChild(entry);
+    }
+    document.getElementById('log-modal').classList.remove('hidden');
+}
 
 function saveGame() {
     if (!gameState) return;
@@ -819,6 +836,7 @@ function renderFooter() {
         msgEl.textContent = gameState.log[gameState.log.length - 1];
     }
     addButton(buttonsEl, 'Speichern', () => saveGame(), 'btn-action btn-secondary');
+    addButton(buttonsEl, 'Log', () => openLogModal(), 'btn-action btn-secondary');
     if (previousState && phase !== 'GameOver') {
         addButton(buttonsEl, 'Rückgängig', () => undoLastAction(), 'btn-action btn-secondary');
     }
