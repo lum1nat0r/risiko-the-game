@@ -252,12 +252,17 @@ function renderPlayerBar() {
 function renderBoard() {
     const svg = document.getElementById('board');
     svg.innerHTML = '';
+    drawOceanBase(svg);
     for (const t of TERRITORIES) {
         drawTerritory(svg, t);
     }
     // On top of the fills so the short border segments stay visible;
     // pointer-events none keeps territory clicks working.
     drawConnections(svg);
+    // Caustics over everything for a unified water-surface look.
+    drawCausticsOverlay(svg);
+    // Labels last so they stay readable above the caustics.
+    drawOceanLabels(svg);
 }
 
 // Attack connections are short segments between the borders of adjacent
@@ -611,6 +616,90 @@ function isValidFortifyTarget(territoryId) {
     if (gameState.fortify_used || gameState.fortify_from != null) return false;
     if (fortifyFrom === null) return state.owner === cp && state.armies >= 2;
     return state.owner === cp && territoryId !== fortifyFrom && areAdjacent(fortifyFrom, territoryId);
+}
+
+const MAP_H = 560;
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+function drawOceanBase(svg) {
+    const defs = document.createElementNS(SVG_NS, 'defs');
+
+    // Deep ocean vertical gradient
+    const bgGrad = document.createElementNS(SVG_NS, 'linearGradient');
+    bgGrad.setAttribute('id', 'ocean-deep');
+    bgGrad.setAttribute('x1', '0'); bgGrad.setAttribute('y1', '0');
+    bgGrad.setAttribute('x2', '0'); bgGrad.setAttribute('y2', '1');
+    const s1 = document.createElementNS(SVG_NS, 'stop');
+    s1.setAttribute('offset', '0%'); s1.setAttribute('stop-color', '#0e2240');
+    const s2 = document.createElementNS(SVG_NS, 'stop');
+    s2.setAttribute('offset', '100%'); s2.setAttribute('stop-color', '#060d1f');
+    bgGrad.appendChild(s1); bgGrad.appendChild(s2);
+    defs.appendChild(bgGrad);
+
+    // Animated caustics filter: feTurbulence generates organic noise,
+    // slowly drifting via baseFrequency animation. feColorMatrix tints
+    // it to water-blue with low-contrast alpha for a uniform water tone.
+    const filter = document.createElementNS(SVG_NS, 'filter');
+    filter.setAttribute('id', 'water-caustics');
+    filter.setAttribute('x', '-10%'); filter.setAttribute('y', '-10%');
+    filter.setAttribute('width', '120%'); filter.setAttribute('height', '120%');
+
+    const turb = document.createElementNS(SVG_NS, 'feTurbulence');
+    turb.setAttribute('type', 'fractalNoise');
+    turb.setAttribute('baseFrequency', '0.012 0.016');
+    turb.setAttribute('numOctaves', '4');
+    turb.setAttribute('seed', '7');
+    const anim = document.createElementNS(SVG_NS, 'animate');
+    anim.setAttribute('attributeName', 'baseFrequency');
+    anim.setAttribute('dur', '40s');
+    anim.setAttribute('values', '0.012 0.016;0.018 0.010;0.012 0.016');
+    anim.setAttribute('repeatCount', 'indefinite');
+    turb.appendChild(anim);
+
+    const cm = document.createElementNS(SVG_NS, 'feColorMatrix');
+    cm.setAttribute('type', 'matrix');
+    cm.setAttribute('values',
+        '0 0 0 0 0.15 ' +
+        '0 0 0 0 0.40 ' +
+        '0 0 0 0 0.75 ' +
+        '0.15 0.15 0.15 0 0.05');
+
+    filter.appendChild(turb);
+    filter.appendChild(cm);
+    defs.appendChild(filter);
+
+    svg.appendChild(defs);
+
+    const bg = document.createElementNS(SVG_NS, 'rect');
+    bg.setAttribute('x', '0'); bg.setAttribute('y', '0');
+    bg.setAttribute('width', String(MAP_W)); bg.setAttribute('height', String(MAP_H));
+    bg.setAttribute('fill', 'url(#ocean-deep)');
+    svg.appendChild(bg);
+}
+
+function drawCausticsOverlay(svg) {
+    const caustics = document.createElementNS(SVG_NS, 'rect');
+    caustics.setAttribute('x', '0'); caustics.setAttribute('y', '0');
+    caustics.setAttribute('width', String(MAP_W)); caustics.setAttribute('height', String(MAP_H));
+    caustics.setAttribute('filter', 'url(#water-caustics)');
+    caustics.setAttribute('opacity', '0.4');
+    caustics.setAttribute('pointer-events', 'none');
+    svg.appendChild(caustics);
+}
+
+function drawOceanLabels(svg) {
+    for (const o of OCEANS) {
+        const label = document.createElementNS(SVG_NS, 'text');
+        label.setAttribute('x', o.x);
+        label.setAttribute('y', o.y);
+        label.setAttribute('class', 'ocean-label');
+        label.setAttribute('font-size', o.fontSize);
+        if (o.rotation) {
+            label.setAttribute('transform', 'rotate(' + o.rotation + ' ' + o.x + ' ' + o.y + ')');
+        }
+        label.textContent = o.name;
+        svg.appendChild(label);
+    }
 }
 
 function drawTerritory(svg, t) {

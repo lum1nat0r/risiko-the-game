@@ -191,7 +191,7 @@ body {
     align-items: center;
     justify-content: center;
     overflow: hidden;
-    background: #0a1628;
+    background: linear-gradient(to bottom, #0e2240, #060d1f);
     padding: 8px;
 }
 
@@ -220,6 +220,18 @@ body {
     gap: 8px;
     justify-content: center;
     flex-wrap: wrap;
+}
+
+/* === Ocean === */
+.ocean-label {
+    fill: rgba(100, 160, 220, 0.5);
+    text-anchor: middle;
+    pointer-events: none;
+    font-weight: 600;
+    font-style: italic;
+    letter-spacing: 2px;
+    text-shadow: 0 0 8px rgba(50, 120, 200, 0.4);
+    dominant-baseline: middle;
 }
 
 /* Territory styles */
