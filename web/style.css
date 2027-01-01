@@ -338,6 +338,24 @@ body {
     transform: scale(0.95);
 }
 
+/* Non-interactive dice result badges (server-side dice confirmation) */
+.dice-result {
+    cursor: default;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.dice-result-attacker {
+    border-color: #e74c3c;
+    color: #e74c3c;
+}
+
+.dice-result-defender {
+    border-color: #3498db;
+    color: #3498db;
+}
+
 .dice-counter-row {
     display: flex;
     align-items: center;

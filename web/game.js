@@ -1,6 +1,6 @@
 // Risiko - Game Frontend
 
-const BUILD_VERSION = '2024-neutral-army';
+const BUILD_VERSION = '2024-dice-result-visual';
 
 window.addEventListener('error', (e) => {
     const msgEl = document.getElementById('message');
@@ -1452,9 +1452,23 @@ function maybeShowDiceConfirmModal() {
     const pd = gameState.pending_dice;
     const modal = document.getElementById('dice-confirm-modal');
     if (!modal.classList.contains('hidden')) return;
-    document.getElementById('dice-confirm-info').textContent =
-        'Angreifer: [' + pd.attacker.join(', ') + ']  vs  Verteidiger: [' + pd.defender.join(', ') + ']';
+    renderDiceResult('dice-confirm-attacker', pd.attacker, 'attacker');
+    renderDiceResult('dice-confirm-defender', pd.defender, 'defender');
     modal.classList.remove('hidden');
+}
+
+// Render dice values as visual badges matching the input picker style.
+function renderDiceResult(containerId, dice, side) {
+    const container = document.getElementById(containerId);
+    container.innerHTML = '';
+    // Sort descending, matching how resolve_attack compares them
+    const sorted = [...dice].sort((a, b) => b - a);
+    for (const v of sorted) {
+        const badge = document.createElement('div');
+        badge.className = 'dice-btn dice-result dice-result-' + side;
+        badge.textContent = v;
+        container.appendChild(badge);
+    }
 }
 
 function submitDiceConfirm() {
