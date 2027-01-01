@@ -58,6 +58,27 @@ priv fn serve_static(path: str, content_type: str) -> http.Response needs { std.
     }
 }
 
+// Validate and normalize player names: trim, 1-20 chars, no duplicates.
+priv fn validate_player_names(names: Vec<str>) -> Result<Vec<str>, str> {
+    let cleaned: Vec<str> = []
+    for n in names {
+        let trimmed = n.trim()
+        if trimmed.len() == 0 {
+            return .Err("Player names must not be empty")
+        }
+        if trimmed.len() > 20 {
+            return .Err("Player names must be at most 20 characters")
+        }
+        for existing in cleaned {
+            if existing == trimmed {
+                return .Err("Duplicate player name")
+            }
+        }
+        cleaned.push(trimmed)
+    }
+    .Ok(cleaned)
+}
+
 priv fn handle_new_game(mut req: http.Request) -> http.Response {
     try {
         let body: NewGameRequest = req.json<NewGameRequest>()?
@@ -68,10 +89,20 @@ priv fn handle_new_game(mut req: http.Request) -> http.Response {
                 state: risiko.state.GameState.new([], [], false),
             })
         }
+        let cleaned_names = match validate_player_names(body.player_names) {
+            .Ok(names) => names,
+            .Err(msg) => {
+                return http.Response.json(400u16, ActionResponse {
+                    success: false,
+                    message: msg,
+                    state: risiko.state.GameState.new([], [], false),
+                })
+            },
+        }
         let state = if body.debug > 0 {
-            risiko.state.debug_state(body.player_names, body.player_colors, body.mission_mode, body.debug)
+            risiko.state.debug_state(cleaned_names, body.player_colors, body.mission_mode, body.debug)
         } else {
-            risiko.state.GameState.new(body.player_names, body.player_colors, body.mission_mode)
+            risiko.state.GameState.new(cleaned_names, body.player_colors, body.mission_mode)
         }
         state.server_dice = body.server_dice
         http.Response.json(200u16, ActionResponse {
