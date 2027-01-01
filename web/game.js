@@ -269,13 +269,13 @@ function drawConnections(svg) {
             const n = TERRITORIES.find(x => x.id === nId);
             if (!n) continue;
             const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
-            line.setAttribute('x1', t.x);
-            line.setAttribute('y1', t.y);
-            line.setAttribute('x2', n.x);
-            line.setAttribute('y2', n.y);
+            line.setAttribute('x1', t.cx);
+            line.setAttribute('y1', t.cy);
+            line.setAttribute('x2', n.cx);
+            line.setAttribute('y2', n.cy);
             line.setAttribute('stroke', '#2a4a6a');
-            line.setAttribute('stroke-width', '1');
-            line.setAttribute('opacity', '0.5');
+            line.setAttribute('stroke-width', '0.8');
+            line.setAttribute('opacity', '0.25');
             svg.appendChild(line);
         }
     }
@@ -340,33 +340,47 @@ function drawTerritory(svg, t) {
     if (isDimmed(t.id)) {
         g.setAttribute('opacity', '0.3');
     }
-    const circle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
-    circle.setAttribute('cx', t.x);
-    circle.setAttribute('cy', t.y);
-    circle.setAttribute('r', t.r);
-    circle.setAttribute('fill', color);
-    circle.setAttribute('stroke', '#1a1a2e');
-    circle.setAttribute('stroke-width', '2');
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', t.path);
+    path.setAttribute('fill', color);
+    path.setAttribute('class', 'territory-border');
+    path.setAttribute('stroke', 'rgba(0,0,0,0.45)');
+    path.setAttribute('stroke-width', '1.2');
+    path.setAttribute('stroke-linejoin', 'round');
     if (gameState && gameState.phase === 'Attack' && gameState.attack_from != null &&
         (t.id === gameState.attack_from || t.id === gameState.attack_to)) {
-        circle.setAttribute('stroke', '#e74c3c');
-        circle.setAttribute('stroke-width', '4');
+        path.setAttribute('stroke', '#e74c3c');
+        path.setAttribute('stroke-width', '3');
     } else if (selectedTerritory === t.id || attackFrom === t.id || fortifyFrom === t.id) {
-        circle.setAttribute('stroke', '#fff');
-        circle.setAttribute('stroke-width', '3');
+        path.setAttribute('stroke', '#fff');
+        path.setAttribute('stroke-width', '2.5');
     }
-    g.appendChild(circle);
+    g.appendChild(path);
+    const rot = t.rotation || 0;
+    const fs = t.fontSize || 9;
+    // Center name+count pair around (cx, cy)
+    // Name slightly above center, count slightly below
+    const nameY = t.cy - fs * 0.6;
+    const countY = t.cy + fs * 0.8;
     const name = document.createElementNS('http://www.w3.org/2000/svg', 'text');
-    name.setAttribute('x', t.x);
-    name.setAttribute('y', t.y - 5);
+    name.setAttribute('x', t.cx);
+    name.setAttribute('y', nameY);
     name.setAttribute('class', 'territory-text');
+    name.setAttribute('font-size', fs);
+    if (rot !== 0) {
+        name.setAttribute('transform', 'rotate(' + rot + ' ' + t.cx + ' ' + t.cy + ')');
+    }
     name.textContent = t.name;
     g.appendChild(name);
     if (state.armies > 0) {
         const armies = document.createElementNS('http://www.w3.org/2000/svg', 'text');
-        armies.setAttribute('x', t.x);
-        armies.setAttribute('y', t.y + 12);
+        armies.setAttribute('x', t.cx);
+        armies.setAttribute('y', countY);
         armies.setAttribute('class', 'army-count');
+        armies.setAttribute('font-size', fs + 1);
+        if (rot !== 0) {
+            armies.setAttribute('transform', 'rotate(' + rot + ' ' + t.cx + ' ' + t.cy + ')');
+        }
         armies.textContent = state.armies;
         g.appendChild(armies);
     }
@@ -640,8 +654,8 @@ function showFloatingLoss(territoryId, text) {
     const t = TERRITORIES.find(tt => tt.id === territoryId);
     if (!t) return;
     const label = document.createElementNS('http://www.w3.org/2000/svg', 'text');
-    label.setAttribute('x', t.x);
-    label.setAttribute('y', t.y);
+    label.setAttribute('x', t.cx);
+    label.setAttribute('y', t.cy);
     label.setAttribute('class', 'loss-float');
     label.textContent = text;
     document.getElementById('board').appendChild(label);

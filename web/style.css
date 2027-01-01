@@ -229,25 +229,32 @@ body {
     touch-action: manipulation;
 }
 
-.territory:hover {
-    opacity: 0.8;
+.territory-border {
+    transition: filter 0.15s ease, stroke 0.15s ease;
+}
+
+.territory:hover .territory-border {
+    filter: brightness(1.35) drop-shadow(0 0 6px rgba(255, 255, 255, 0.5));
+    stroke: #fff;
+    stroke-width: 2;
 }
 
 .territory-text {
-    font-size: 10px;
     fill: white;
     text-anchor: middle;
     pointer-events: none;
     font-weight: 600;
-    text-shadow: 1px 1px 2px rgba(0,0,0,0.8);
+    text-shadow: 1px 1px 2px rgba(0,0,0,0.9), -1px -1px 2px rgba(0,0,0,0.9);
+    dominant-baseline: middle;
 }
 
 .army-count {
-    font-size: 14px;
     fill: white;
     text-anchor: middle;
     pointer-events: none;
     font-weight: 700;
+    text-shadow: 1px 1px 2px rgba(0,0,0,0.9);
+    dominant-baseline: middle;
 }
 
 /* Modal */
