@@ -1,6 +1,6 @@
 // Risiko - Game Frontend
 
-const BUILD_VERSION = '2024-target-highlights';
+const BUILD_VERSION = '2024-neutral-army';
 
 window.addEventListener('error', (e) => {
     const msgEl = document.getElementById('message');
@@ -286,7 +286,7 @@ function renderPlayerBar() {
     bar.innerHTML = '';
     for (const p of gameState.players) {
         const chip = document.createElement('div');
-        chip.className = 'player-chip' + (p.id === gameState.current_player ? ' active' : '') + (p.eliminated ? ' eliminated' : '');
+        chip.className = 'player-chip' + (p.id === gameState.current_player ? ' active' : '') + (p.eliminated ? ' eliminated' : '') + (p.is_neutral ? ' neutral' : '');
         const dot = document.createElement('span');
         dot.className = 'player-color-dot';
         dot.style.background = p.color;
@@ -294,10 +294,12 @@ function renderPlayerBar() {
         const label = document.createElement('span');
         label.textContent = p.name + ' ';
         chip.appendChild(label);
-        const cards = document.createElement('span');
-        cards.className = 'card-count';
-        cards.textContent = '' + p.cards.length + ' Karten';
-        chip.appendChild(cards);
+        if (!p.is_neutral) {
+            const cards = document.createElement('span');
+            cards.className = 'card-count';
+            cards.textContent = '' + p.cards.length + ' Karten';
+            chip.appendChild(cards);
+        }
         if (gameState.phase === 'Setup' || gameState.phase === 'SetupPlace') {
             const armies = document.createElement('span');
             armies.className = 'army-count-chip';

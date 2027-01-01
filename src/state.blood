@@ -100,6 +100,7 @@ pub struct Player {
     armies_placed: u8,
     cards: Vec<u8>
     eliminated: bool = false,
+    is_neutral: bool = false,
     mission: Option<Mission> = .None,
     mission_done: bool = false,
 }
@@ -176,6 +177,20 @@ pub fn GameState.new(player_names: Vec<str>, player_colors: Vec<str>, mission_mo
             armies_placed: 0,
             cards: [],
             eliminated: false,
+        })
+    }
+    // Official 2-player variant: add a neutral third army.
+    // Neutral places armies during setup but never takes a turn.
+    if player_names.len() == 2 {
+        players.push(Player {
+            id: 2,
+            name: "Neutral",
+            color: "#888888",
+            armies_available: start_armies,
+            armies_placed: 0,
+            cards: [],
+            eliminated: false,
+            is_neutral: true,
         })
     }
     
@@ -354,7 +369,7 @@ pub fn check_winner(mut s: GameState) -> bool {
     let active_players: u8 = 0
     let last_active: u8 = 255
     for p in s.players {
-        if !p.eliminated {
+        if !p.eliminated && !p.is_neutral {
             active_players += 1
             last_active = p.id
         }
@@ -375,7 +390,7 @@ pub fn next_player(mut s: GameState) {
             s.current_player = 0
             s.turn_number += 1
         }
-        if !s.players[s.current_player].eliminated {
+        if !s.players[s.current_player].eliminated && !s.players[s.current_player].is_neutral {
             break
         }
     }
@@ -482,7 +497,7 @@ pub fn update_missions(mut s: GameState) {
         return
     }
     for i in 0..s.players.len() {
-        if !s.players[i].eliminated && !s.players[i].mission_done {
+        if !s.players[i].eliminated && !s.players[i].is_neutral && !s.players[i].mission_done {
             if mission_completed(s, i.to_u8()) {
                 s.players[i].mission_done = true
             }

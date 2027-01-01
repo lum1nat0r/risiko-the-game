@@ -460,7 +460,7 @@ priv fn occupy_territory(mut s: risiko.state.GameState, armies: u8) -> ActionRes
     s.territories[pm.to].armies = armies
     s.pending_move = .None
     s.log.push("Moved ${armies} armies into ${risiko.map.territory_name(pm.to)}")
-    if pm.defender != 255 && !s.players[pm.defender].eliminated {
+    if pm.defender != 255 && !s.players[pm.defender].eliminated && !s.players[pm.defender].is_neutral {
         let defender_has_territory = false
         for t in s.territories {
             if t.owner == pm.defender {
@@ -627,6 +627,9 @@ test "setup alternates single army placement" {
     let s = new_test_state()
     assert s.current_player == 0
     assert s.players[0].armies_available == 40
+    // 2-player game includes a neutral third player
+    assert s.players.len() == 3
+    assert s.players[2].is_neutral
     let r = apply_action(mut s, .PlaceArmy { territory: 0 })
     assert r.success
     assert s.territories[0].owner == 0
@@ -634,6 +637,11 @@ test "setup alternates single army placement" {
     assert s.current_player == 1
     let r2 = apply_action(mut s, .PlaceArmy { territory: 1 })
     assert r2.success
+    // Rotation: player 0 -> player 1 -> neutral -> player 0
+    assert s.current_player == 2
+    let r3 = apply_action(mut s, .PlaceArmy { territory: 2 })
+    assert r3.success
+    assert s.territories[2].owner == 2
     assert s.current_player == 0
 }
 
@@ -644,8 +652,9 @@ test "setup claims all territories then switches to SetupPlace" {
         assert r.success
     }
     assert s.phase == .SetupPlace
-    assert s.players[0].armies_placed == 21
-    assert s.players[1].armies_placed == 21
+    assert s.players[0].armies_placed == 14
+    assert s.players[1].armies_placed == 14
+    assert s.players[2].armies_placed == 14
 }
 
 test "setup completes after all armies placed" {
@@ -653,7 +662,8 @@ test "setup completes after all armies placed" {
     for i in 0..42 {
         apply_action(mut s, .PlaceArmy { territory: i.to_u8() })
     }
-    for i in 0..38 {
+    // 3 players (incl. neutral), each has 40-14=26 armies remaining = 78 total
+    for i in 0..78 {
         let p = s.current_player
         let target: u8 = 255
         for t in s.territories {
@@ -670,6 +680,7 @@ test "setup completes after all armies placed" {
     assert s.current_player == 0
     assert s.players[0].armies_placed == 40
     assert s.players[1].armies_placed == 40
+    assert s.players[2].armies_placed == 40
 }
 
 test "trade valid set three of a kind" {
@@ -1000,6 +1011,81 @@ test "ResolveAttack works when server_dice disabled" {
     assert r.success
 }
 
+test "neutral player added for 2-player games" {
+    let s = risiko.state.GameState.new(["A", "B"], ["#f00", "#00f"], false)
+    assert s.players.len() == 3
+    assert s.players[2].is_neutral
+    assert s.players[2].name == "Neutral"
+    assert s.players[2].armies_available == 40
+    assert !s.players[0].is_neutral
+    assert !s.players[1].is_neutral
+}
+
+test "no neutral player for 3+ player games" {
+    let s = risiko.state.GameState.new(["A", "B", "C"], ["#f00", "#00f", "#0f0"], false)
+    assert s.players.len() == 3
+    for p in s.players {
+        assert !p.is_neutral
+    }
+    let s4 = risiko.state.GameState.new(["A", "B", "C", "D"], ["#f00", "#00f", "#0f0", "#ff0"], false)
+    assert s4.players.len() == 4
+    for p in s4.players {
+        assert !p.is_neutral
+    }
+}
+
+test "next_player skips neutral" {
+    let s = risiko.state.GameState.new(["A", "B"], ["#f00", "#00f"], false)
+    s.phase = .Reinforce
+    s.current_player = 0
+    // Simulate end of player 0 turn
+    risiko.state.next_player(mut s)
+    assert s.current_player == 1
+    // Player 1 ends turn — should skip neutral (index 2) and go back to 0
+    risiko.state.next_player(mut s)
+    assert s.current_player == 0
+}
+
+test "check_winner ignores neutral" {
+    let s = risiko.state.GameState.new(["A", "B"], ["#f00", "#00f"], false)
+    // Player 0 has territories, player 1 has none, neutral has some
+    s.players[1].eliminated = true
+    s.territories[0].owner = 0
+    s.territories[1].owner = 2  // neutral
+    let won = risiko.state.check_winner(mut s)
+    assert won
+    assert s.winner == 0
+}
+
+test "attacking neutral does not eliminate or transfer cards" {
+    let s = risiko.state.GameState.new(["A", "B"], ["#f00", "#00f"], false)
+    s.phase = .Attack
+    s.current_player = 0
+    s.attack_from = .Some(0)
+    s.attack_to = .Some(1)
+    s.territories[0].owner = 0
+    s.territories[0].armies = 5
+    s.territories[1].owner = 2  // neutral
+    s.territories[1].armies = 1
+    // Neutral is the only holder of territory 1 — conquering it should NOT
+    // eliminate neutral or trigger card transfer
+    let r = apply_action(mut s, .ResolveAttack { attacker_dice: [6], defender_dice: [1] })
+    assert r.success
+    let occ = apply_action(mut s, .OccupyTerritory { armies: 3 })
+    assert occ.success
+    assert !s.players[2].eliminated
+    assert s.players[2].cards.len() == 0
+    assert s.players[0].cards.len() == 0
+}
+
+test "neutral gets no mission in mission mode" {
+    let s = risiko.state.GameState.new(["A", "B"], ["#f00", "#00f"], true)
+    assert s.players[2].is_neutral
+    assert s.players[2].mission is .None
+    assert s.players[0].mission is .Some(_)
+    assert s.players[1].mission is .Some(_)
+}
+
 test "fortify only once per turn" {
     let s = new_test_state()
     s.phase = .Fortify
@@ -1061,6 +1147,11 @@ test "missions are dealt in mission mode" {
 test "own color destroy mission becomes 24 territories" {
     let s = risiko.state.GameState.new(["A", "B"], ["#f00", "#00f"], true)
     for p in s.players {
+        if p.is_neutral {
+            // neutral gets no mission
+            assert p.mission is .None
+            continue
+        }
         if p.mission is .Some(m) {
             // never a destroy-own-color mission
             assert !(m.kind == 2 && m.color == p.id)

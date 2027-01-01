@@ -35,6 +35,8 @@ The game requires all players to be present on the same device.
 The server is stateless — each request carries the full game state.
 There are no rooms, lobbies, or persistent games.
 
-### 2-player variant
-The official 2-player rules use a third neutral army. This
-implementation gives both players 40 armies each without a neutral player.
+### 2-player neutral army
+Implemented per official rules: a third neutral player (gray, 40 armies)
+places armies during setup in rotation with both players, then never
+takes a turn. Neutral territories can be attacked like any other,
+but conquering them causes no elimination or card transfer.
