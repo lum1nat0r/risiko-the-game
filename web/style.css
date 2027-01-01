@@ -379,6 +379,34 @@ body {
     text-align: center;
 }
 
+/* Target highlight animations */
+@keyframes pulse-attack {
+    0%, 100% { stroke-opacity: 1; }
+    50% { stroke-opacity: 0.4; }
+}
+
+@keyframes pulse-fortify {
+    0%, 100% { stroke-opacity: 1; }
+    50% { stroke-opacity: 0.4; }
+}
+
+@keyframes pulse-source {
+    0%, 100% { stroke-opacity: 0.5; }
+    50% { stroke-opacity: 0.2; }
+}
+
+.highlight-attack-target {
+    animation: pulse-attack 1.2s ease-in-out infinite;
+}
+
+.highlight-fortify-target {
+    animation: pulse-fortify 1.2s ease-in-out infinite;
+}
+
+.highlight-source {
+    animation: pulse-source 2s ease-in-out infinite;
+}
+
 .modal-buttons {
     display: flex;
     gap: 8px;

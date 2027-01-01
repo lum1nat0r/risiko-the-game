@@ -1,6 +1,6 @@
 // Risiko - Game Frontend
 
-const BUILD_VERSION = '2024-log-viewer';
+const BUILD_VERSION = '2024-target-highlights';
 
 window.addEventListener('error', (e) => {
     const msgEl = document.getElementById('message');
@@ -767,6 +767,44 @@ function drawOceanLabels(svg) {
     }
 }
 
+// Returns a highlight class for valid targets during selection.
+// 'attack-source': own territory that can attack (subtle)
+// 'attack-target': enemy territory adjacent to selected source (strong)
+// 'fortify-source': own territory that can fortify from (subtle)
+// 'fortify-target': own territory adjacent to selected fortify source (strong)
+function getTargetHighlight(territoryId) {
+    if (!gameState) return null;
+    const state = gameState.territories[territoryId];
+    const cp = gameState.current_player;
+    const phase = gameState.phase;
+
+    if (phase === 'Reinforce' && !playerHasArmies() && !gameState.must_trade && !gameState.must_trade_now) {
+        // Attack selection from Reinforce phase
+        if (attackFrom === null) {
+            if (state.owner === cp && state.armies >= 2) return 'highlight-source';
+        } else {
+            if (state.owner !== cp && areAdjacent(attackFrom, territoryId)) return 'highlight-attack-target';
+        }
+    }
+    if (phase === 'Attack' && gameState.attack_from == null) {
+        if (attackFrom === null) {
+            if (state.owner === cp && state.armies >= 2) return 'highlight-source';
+        } else {
+            if (state.owner !== cp && areAdjacent(attackFrom, territoryId)) return 'highlight-attack-target';
+        }
+    }
+    if (phase === 'Fortify' && !gameState.fortify_used && gameState.fortify_from == null) {
+        if (fortifyFrom === null) {
+            if (state.owner === cp && state.armies >= 2) return 'highlight-source';
+        } else {
+            if (state.owner === cp && territoryId !== fortifyFrom && areAdjacent(fortifyFrom, territoryId)) {
+                return 'highlight-fortify-target';
+            }
+        }
+    }
+    return null;
+}
+
 function drawTerritory(svg, t) {
     const state = gameState.territories[t.id];
     const owner = state.owner;
@@ -784,6 +822,7 @@ function drawTerritory(svg, t) {
     path.setAttribute('stroke', 'rgba(0,0,0,0.45)');
     path.setAttribute('stroke-width', '1.2');
     path.setAttribute('stroke-linejoin', 'round');
+    const highlight = getTargetHighlight(t.id);
     if (gameState && gameState.phase === 'Attack' && gameState.attack_from != null &&
         (t.id === gameState.attack_from || t.id === gameState.attack_to)) {
         path.setAttribute('stroke', '#e74c3c');
@@ -791,6 +830,18 @@ function drawTerritory(svg, t) {
     } else if (selectedTerritory === t.id || attackFrom === t.id || fortifyFrom === t.id) {
         path.setAttribute('stroke', '#fff');
         path.setAttribute('stroke-width', '2.5');
+    } else if (highlight === 'highlight-attack-target') {
+        path.setAttribute('stroke', '#ff6b6b');
+        path.setAttribute('stroke-width', '3');
+        path.setAttribute('class', 'territory-border highlight-attack-target');
+    } else if (highlight === 'highlight-fortify-target') {
+        path.setAttribute('stroke', '#51cf66');
+        path.setAttribute('stroke-width', '3');
+        path.setAttribute('class', 'territory-border highlight-fortify-target');
+    } else if (highlight === 'highlight-source') {
+        path.setAttribute('stroke', 'rgba(255,255,255,0.5)');
+        path.setAttribute('stroke-width', '2');
+        path.setAttribute('class', 'territory-border highlight-source');
     }
     g.appendChild(path);
     const rot = t.rotation || 0;
