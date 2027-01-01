@@ -77,6 +77,12 @@ pub struct PendingDice {
 // Secret mission. kind: 0=18 territories with 2+ armies, 1=24 territories,
 // 2=destroy all armies of player "color", 3=control continents in "mask"
 // (+ any one additional continent if any_third).
+//
+// KNOWN LIMITATION: Missions are part of the GameState JSON sent to the
+// client on every API response. In hot-seat play the privacy screen
+// prevents casual viewing, but any player can inspect the JSON via
+// browser dev tools. Server-side mission storage would be needed to
+// fully hide missions from other players.
 @derive(std.Json, Copy)
 pub struct Mission {
     kind: u8,
