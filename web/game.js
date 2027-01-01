@@ -1,6 +1,6 @@
 // Risiko - Game Frontend
 
-const BUILD_VERSION = '2024-skip-attack-to-fortify';
+const BUILD_VERSION = '2024-server-side-dice';
 
 window.addEventListener('error', (e) => {
     const msgEl = document.getElementById('message');
@@ -158,12 +158,13 @@ async function startGame() {
         colors.push(PLAYER_COLORS[i]);
     }
     const missionMode = document.getElementById('mission-mode').checked;
+    const serverDice = document.getElementById('server-dice').checked;
     const debug = parseInt(document.getElementById('debug-scenario').value);
     try {
         const response = await fetch('/api/new', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ player_names: names, player_colors: colors, mission_mode: missionMode, debug: debug })
+            body: JSON.stringify({ player_names: names, player_colors: colors, mission_mode: missionMode, server_dice: serverDice, debug: debug })
         });
         const data = await response.json();
         if (data.success) {
@@ -954,7 +955,14 @@ function showDiceModal() {
     document.getElementById('dice-count-step').classList.remove('hidden');
     document.getElementById('dice-value-step').classList.add('hidden');
     document.getElementById('dice-modal').classList.remove('hidden');
-    // Both sides can only roll one die: no count choice, straight to values.
+    // Server-side dice: button rolls immediately, no value entry step.
+    const nextBtn = document.getElementById('dice-count-next');
+    if (gameState.server_dice) {
+        nextBtn.textContent = 'Würfeln';
+    } else {
+        nextBtn.textContent = 'Weiter';
+    }
+    // Both sides can only roll one die: no count choice needed.
     if (maxAttackerDice === 1 && maxDefenderDice === 1) {
         attackerDiceCount = 1;
         defenderDiceCount = 1;
@@ -982,6 +990,16 @@ function renderCountButtons(containerId, max, type) {
 function diceCountNext() {
     if (attackerDiceCount === 0 || defenderDiceCount === 0) {
         alert('Bitte für beide Seiten die Würfelanzahl wählen');
+        return;
+    }
+    if (gameState.server_dice) {
+        // Server rolls the dice — send only the counts.
+        document.getElementById('dice-modal').classList.add('hidden');
+        sendAction(
+            { RollDice: { attacker_count: attackerDiceCount, defender_count: defenderDiceCount } },
+            null,
+            true
+        );
         return;
     }
     attackerDice = [];
@@ -1467,7 +1485,7 @@ function maybeShowNotif(prev, curr, action) {
 
 // === API ===
 
-async function sendAction(action, onSuccess) {
+async function sendAction(action, onSuccess, showResult) {
     try {
         const response = await fetch('/api/action', {
             method: 'POST',
@@ -1482,8 +1500,11 @@ async function sendAction(action, onSuccess) {
             attackFrom = null;
             fortifyFrom = null;
             render();
-            if (action && action.ResolveAttack) {
+            if (action && (action.ResolveAttack || action.RollDice)) {
                 showAttackLosses(prev, gameState);
+            }
+            if (showResult && data.message) {
+                showNotif('Würfelergebnis', data.message, null);
             }
             maybeShowNotif(prev, gameState, action);
             if (onSuccess) onSuccess();

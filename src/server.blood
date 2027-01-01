@@ -5,6 +5,7 @@ pub struct NewGameRequest {
     player_names: Vec<str>,
     player_colors: Vec<str>,
     mission_mode: bool = false,
+    server_dice: bool = false,
     debug: u8 = 0,
 }
 
@@ -72,6 +73,7 @@ priv fn handle_new_game(mut req: http.Request) -> http.Response {
         } else {
             risiko.state.GameState.new(body.player_names, body.player_colors, body.mission_mode)
         }
+        state.server_dice = body.server_dice
         http.Response.json(200u16, ActionResponse {
             success: true,
             message: "Game created",

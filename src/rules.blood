@@ -7,6 +7,7 @@ pub enum Action {
     TradeCards { cards: Vec<u8> },
     StartAttack { from: u8, to: u8 },
     ResolveAttack { attacker_dice: Vec<u8>, defender_dice: Vec<u8> },
+    RollDice { attacker_count: u8, defender_count: u8 },
     OccupyTerritory { armies: u8 },
     EndAttack,
     CancelAttack,
@@ -44,6 +45,7 @@ pub fn apply_action(mut s: risiko.state.GameState, action: Action) -> ActionResu
         .TradeCards { cards } => trade_cards(mut s, cards),
         .StartAttack { from, to } => start_attack(mut s, from, to),
         .ResolveAttack { attacker_dice, defender_dice } => resolve_attack(mut s, attacker_dice, defender_dice),
+        .RollDice { attacker_count, defender_count } => roll_dice(mut s, attacker_count, defender_count),
         .OccupyTerritory { armies } => occupy_territory(mut s, armies),
         .EndAttack => end_attack(mut s),
         .CancelAttack => cancel_attack(mut s),
@@ -269,6 +271,56 @@ priv fn start_attack(mut s: risiko.state.GameState, from: u8, to: u8) -> ActionR
     s.attack_from = .Some(from)
     s.attack_to = .Some(to)
     ok("Attack started")
+}
+
+// Server-side dice rolling: client sends only the dice counts, the server
+// generates random values and resolves the attack. Used when server_dice
+// is enabled in the game state.
+priv fn roll_dice(mut s: risiko.state.GameState, attacker_count: u8, defender_count: u8) -> ActionResult {
+    if s.phase != .Attack {
+        return err("Not in attack phase")
+    }
+    if s.must_trade_now {
+        return err("You must trade in cards first")
+    }
+    let from = s.attack_from ?? 255
+    let to = s.attack_to ?? 255
+    if from == 255 || to == 255 {
+        return err("No active attack")
+    }
+    let max_attacker: u8 = if s.territories[from].armies >= 4 { 3 } else { s.territories[from].armies - 1 }
+    let max_defender: u8 = if s.territories[to].armies >= 2 { 2 } else { 1 }
+    if attacker_count == 0 || attacker_count > max_attacker {
+        return err("Invalid attacker dice count (max ${max_attacker})")
+    }
+    if defender_count == 0 || defender_count > max_defender {
+        return err("Invalid defender dice count (max ${max_defender})")
+    }
+    let rng = std.rand.seeded(std.perf.now_ns())
+    let attacker_dice: Vec<u8> = []
+    for _ in 0..attacker_count {
+        attacker_dice.push((rng.below(6) + 1).to_u8())
+    }
+    let defender_dice: Vec<u8> = []
+    for _ in 0..defender_count {
+        defender_dice.push((rng.below(6) + 1).to_u8())
+    }
+    let att_parts: Vec<str> = []
+    for d in attacker_dice {
+        att_parts.push("${d}")
+    }
+    let def_parts: Vec<str> = []
+    for d in defender_dice {
+        def_parts.push("${d}")
+    }
+    let att_str = std.text.join(att_parts, ",")
+    let def_str = std.text.join(def_parts, ",")
+    s.log.push("Dice roll: Attacker [${att_str}] vs Defender [${def_str}]")
+    let result = resolve_attack(mut s, attacker_dice, defender_dice)
+    ActionResult {
+        success: result.success,
+        message: "Würfel: Angreifer [${att_str}] vs Verteidiger [${def_str}] — ${result.message}",
+    }
 }
 
 priv fn resolve_attack(mut s: risiko.state.GameState, attacker_dice: Vec<u8>, defender_dice: Vec<u8>) -> ActionResult {
@@ -745,6 +797,46 @@ test "end_attack from reinforce goes to fortify" {
     let r = apply_action(mut s, .EndAttack)
     assert r.success
     assert s.phase == .Fortify
+}
+
+test "roll_dice generates valid values and resolves attack" {
+    let s = new_test_state()
+    s.phase = .Attack
+    s.current_player = 0
+    s.attack_from = .Some(0)
+    s.attack_to = .Some(1)
+    s.territories[0].owner = 0
+    s.territories[0].armies = 5
+    s.territories[1].owner = 1
+    s.territories[1].armies = 3
+    let r = apply_action(mut s, .RollDice { attacker_count: 3, defender_count: 2 })
+    assert r.success
+    // Dice values are logged
+    let found = false
+    for entry in s.log {
+        if entry.contains("Dice roll:") {
+            found = true
+        }
+    }
+    assert found
+}
+
+test "roll_dice rejects invalid dice counts" {
+    let s = new_test_state()
+    s.phase = .Attack
+    s.current_player = 0
+    s.attack_from = .Some(0)
+    s.attack_to = .Some(1)
+    s.territories[0].owner = 0
+    s.territories[0].armies = 2
+    s.territories[1].owner = 1
+    s.territories[1].armies = 1
+    // Only 1 attacker die allowed with 2 armies
+    let r = apply_action(mut s, .RollDice { attacker_count: 3, defender_count: 1 })
+    assert !r.success
+    // Zero dice rejected
+    let r2 = apply_action(mut s, .RollDice { attacker_count: 0, defender_count: 1 })
+    assert !r2.success
 }
 
 test "fortify only once per turn" {
