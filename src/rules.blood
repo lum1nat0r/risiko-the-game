@@ -1,0 +1,885 @@
+namespace risiko.rules
+
+@derive(std.Json)
+pub enum Action {
+    PlaceArmy { territory: u8 },
+    Reinforce { territory: u8 },
+    TradeCards { cards: Vec<u8> },
+    StartAttack { from: u8, to: u8 },
+    ResolveAttack { attacker_dice: Vec<u8>, defender_dice: Vec<u8> },
+    OccupyTerritory { armies: u8 },
+    EndAttack,
+    CancelAttack,
+    StartFortify { from: u8, to: u8 },
+    ResolveFortify { armies: u8 },
+    EndFortify,
+    EndTurn,
+    ClaimMission,
+}
+
+@derive(std.Json)
+pub struct ActionResult {
+    success: bool,
+    message: str,
+}
+
+fn err(message: str) -> ActionResult {
+    ActionResult { success: false, message: message.clone() }
+}
+
+fn ok(message: str) -> ActionResult {
+    ActionResult { success: true, message: message.clone() }
+}
+
+pub fn apply_action(mut s: risiko.state.GameState, action: Action) -> ActionResult {
+    if s.pending_move is .Some(_) {
+        match action {
+            .OccupyTerritory { armies } => return occupy_territory(mut s, armies),
+            _ => return err("Occupy the conquered territory first"),
+        }
+    }
+    match action {
+        .PlaceArmy { territory } => place_army(mut s, territory),
+        .Reinforce { territory } => reinforce(mut s, territory),
+        .TradeCards { cards } => trade_cards(mut s, cards),
+        .StartAttack { from, to } => start_attack(mut s, from, to),
+        .ResolveAttack { attacker_dice, defender_dice } => resolve_attack(mut s, attacker_dice, defender_dice),
+        .OccupyTerritory { armies } => occupy_territory(mut s, armies),
+        .EndAttack => end_attack(mut s),
+        .CancelAttack => cancel_attack(mut s),
+        .StartFortify { from, to } => start_fortify(mut s, from, to),
+        .ResolveFortify { armies } => resolve_fortify(mut s, armies),
+        .EndFortify => end_fortify(mut s),
+        .EndTurn => end_turn(mut s),
+        .ClaimMission => claim_mission(mut s),
+    }
+}
+
+// === Setup: alternating single-army placement (official rules) ===
+
+priv fn place_army(mut s: risiko.state.GameState, territory: u8) -> ActionResult {
+    if s.phase != .Setup && s.phase != .SetupPlace {
+        return err("Not in setup phase")
+    }
+    if territory >= 42 {
+        return err("Invalid territory")
+    }
+    let player = s.current_player
+    if s.players[player].armies_available == 0 {
+        return err("No armies left to place")
+    }
+    if s.phase == .Setup {
+        if s.territories[territory].owner != 255 {
+            return err("Territory already claimed")
+        }
+        s.territories[territory].owner = player
+        s.territories[territory].armies = 1
+    } else {
+        if s.territories[territory].owner != player {
+            return err("You can only reinforce your own territories")
+        }
+        s.territories[territory].armies += 1
+    }
+    s.players[player].armies_available -= 1
+    s.players[player].armies_placed += 1
+    advance_setup(mut s)
+    ok("Army placed")
+}
+
+// Advance to the next player who still has armies to place.
+// Transitions Setup -> SetupPlace -> Reinforce as placement completes.
+priv fn advance_setup(mut s: risiko.state.GameState) {
+    if s.phase == .Setup {
+        let all_claimed = true
+        for t in s.territories {
+            if t.owner == 255 {
+                all_claimed = false
+                break
+            }
+        }
+        if all_claimed {
+            s.phase = .SetupPlace
+            s.log.push("All territories claimed - place your remaining armies one at a time")
+        }
+    }
+    if s.phase == .SetupPlace {
+        let all_done = true
+        for p in s.players {
+            if p.armies_available > 0 {
+                all_done = false
+                break
+            }
+        }
+        if all_done {
+            s.phase = .Reinforce
+            s.current_player = 0
+            s.turn_number = 1
+            let count = risiko.state.reinforcement_count(s, 0)
+            s.players[0].armies_available = count
+            s.log.push("Setup complete! ${s.players[0].name} takes the first turn (${count} armies)")
+            return
+        }
+    }
+    loop {
+        s.current_player += 1
+        if s.current_player >= s.players.len().to_u8() {
+            s.current_player = 0
+        }
+        if s.players[s.current_player].armies_available > 0 {
+            break
+        }
+    }
+}
+
+// === Reinforcement ===
+
+priv fn reinforce(mut s: risiko.state.GameState, territory: u8) -> ActionResult {
+    if s.phase != .Reinforce {
+        return err("Not in reinforce phase")
+    }
+    if s.must_trade_now {
+        return err("Trade in cards first")
+    }
+    if territory >= 42 {
+        return err("Invalid territory")
+    }
+    if s.territories[territory].owner != s.current_player {
+        return err("Not your territory")
+    }
+    if s.players[s.current_player].armies_available == 0 {
+        return err("No armies left to place")
+    }
+    s.territories[territory].armies += 1
+    s.players[s.current_player].armies_available -= 1
+    ok("Army placed")
+}
+
+// === Card trading ===
+
+priv fn is_valid_set(a: risiko.state.Card, b: risiko.state.Card, c: risiko.state.Card) -> bool {
+    let wilds: u8 = 0
+    if a.symbol == risiko.state.SYM_WILD { wilds += 1 }
+    if b.symbol == risiko.state.SYM_WILD { wilds += 1 }
+    if c.symbol == risiko.state.SYM_WILD { wilds += 1 }
+    if wilds > 0 {
+        return true
+    }
+    if a.symbol == b.symbol && b.symbol == c.symbol {
+        return true
+    }
+    if a.symbol != b.symbol && b.symbol != c.symbol && a.symbol != c.symbol {
+        return true
+    }
+    false
+}
+
+priv fn trade_cards(mut s: risiko.state.GameState, card_ids: Vec<u8>) -> ActionResult {
+    if s.phase == .GameOver {
+        return err("Game is over")
+    }
+    if s.phase != .Reinforce && !s.must_trade_now {
+        return err("Cards can only be traded at the start of your turn")
+    }
+    if card_ids.len() != 3 {
+        return err("Exactly 3 cards required")
+    }
+    if card_ids[0] == card_ids[1] || card_ids[1] == card_ids[2] || card_ids[0] == card_ids[2] {
+        return err("Duplicate cards")
+    }
+    let player = s.current_player
+    for id in card_ids {
+        if !s.players[player].cards.contains(id) {
+            return err("Card not in your hand")
+        }
+    }
+    let a = risiko.state.card_by_id(card_ids[0])
+    let b = risiko.state.card_by_id(card_ids[1])
+    let c = risiko.state.card_by_id(card_ids[2])
+    if !is_valid_set(a, b, c) {
+        return err("Not a valid set (3 same, 1 of each, or any 2 + wild)")
+    }
+    let value = risiko.state.trade_value(s.sets_traded)
+    s.sets_traded += 1
+    // Move traded cards from hand to discard pile
+    let kept: Vec<u8> = []
+    for id in s.players[player].cards {
+        if id != card_ids[0] && id != card_ids[1] && id != card_ids[2] {
+            kept.push(id)
+        } else {
+            s.discard.push(id)
+        }
+    }
+    s.players[player].cards = kept
+    s.players[player].armies_available += value
+    let msg = "Traded set for ${value} armies"
+    // Territory bonus: +2 armies on a pictured territory you occupy (max once per turn)
+    if !s.territory_bonus_used {
+        for id in card_ids {
+            let card = risiko.state.card_by_id(id)
+            if card.territory != risiko.state.WILD_TERRITORY && s.territories[card.territory].owner == player {
+                s.territories[card.territory].armies += 2
+                s.territory_bonus_used = true
+                s.log.push("Territory bonus: +2 armies on ${risiko.map.territory_name(card.territory)}")
+                break
+            }
+        }
+    }
+    let hand = s.players[player].cards.len()
+    if hand < 5 {
+        s.must_trade = false
+    }
+    if hand <= 4 {
+        s.must_trade_now = false
+    }
+    s.log.push("${s.players[player].name} ${msg}")
+    ok(msg)
+}
+
+// === Attack ===
+
+priv fn start_attack(mut s: risiko.state.GameState, from: u8, to: u8) -> ActionResult {
+    if s.phase != .Reinforce && s.phase != .Attack {
+        return err("Not in attack phase")
+    }
+    if s.must_trade_now {
+        return err("You must trade in cards first (6+ cards)")
+    }
+    if s.must_trade {
+        return err("You have 5+ cards - trade in a set first")
+    }
+    if from >= 42 || to >= 42 {
+        return err("Invalid territory")
+    }
+    if s.territories[from].owner != s.current_player {
+        return err("You do not own the attacking territory")
+    }
+    if s.territories[to].owner == s.current_player {
+        return err("You already own the defending territory")
+    }
+    if !risiko.map.are_adjacent(from, to) {
+        return err("Territories are not adjacent")
+    }
+    if s.territories[from].armies < 2 {
+        return err("Need at least 2 armies to attack")
+    }
+    if s.players[s.current_player].armies_available > 0 {
+        return err("Place all reinforcement armies first")
+    }
+    s.phase = .Attack
+    s.attack_from = .Some(from)
+    s.attack_to = .Some(to)
+    ok("Attack started")
+}
+
+priv fn resolve_attack(mut s: risiko.state.GameState, attacker_dice: Vec<u8>, defender_dice: Vec<u8>) -> ActionResult {
+    if s.phase != .Attack {
+        return err("Not in attack phase")
+    }
+    if s.must_trade_now {
+        return err("You must trade in cards first")
+    }
+    let from = s.attack_from ?? 255
+    let to = s.attack_to ?? 255
+    if from == 255 || to == 255 {
+        return err("No active attack")
+    }
+    let max_attacker: u8 = if s.territories[from].armies >= 4 { 3 } else { s.territories[from].armies - 1 }
+    let max_defender: u8 = if s.territories[to].armies >= 2 { 2 } else { 1 }
+    if attacker_dice.len() == 0 || attacker_dice.len() > max_attacker.to_u64() {
+        return err("Invalid attacker dice count (max ${max_attacker})")
+    }
+    if defender_dice.len() == 0 || defender_dice.len() > max_defender.to_u64() {
+        return err("Invalid defender dice count (max ${max_defender})")
+    }
+    for d in attacker_dice {
+        if d < 1 || d > 6 {
+            return err("Dice values must be 1-6")
+        }
+    }
+    for d in defender_dice {
+        if d < 1 || d > 6 {
+            return err("Dice values must be 1-6")
+        }
+    }
+    let att = attacker_dice.clone()
+    att.sort()
+    att.reverse()
+    let def = defender_dice.clone()
+    def.sort()
+    def.reverse()
+    let comparisons = if att.len() < def.len() { att.len() } else { def.len() }
+    let attacker_losses: u8 = 0
+    let defender_losses: u8 = 0
+    for i in 0..comparisons {
+        if att[i] > def[i] {
+            defender_losses += 1
+        } else {
+            attacker_losses += 1
+        }
+    }
+    s.territories[from].armies -= attacker_losses
+    s.territories[to].armies -= defender_losses
+    let msg = "Attacker loses ${attacker_losses}, Defender loses ${defender_losses}"
+    s.log.push(msg.clone())
+    if s.territories[to].armies == 0 {
+        let defender = s.territories[to].owner
+        let min_move = attacker_dice.len().to_u8()
+        let max_move = s.territories[from].armies - 1
+        s.territories[to].owner = s.current_player
+        s.territories[to].armies = 0
+        s.pending_move = .Some(risiko.state.PendingMove {
+            from: from,
+            to: to,
+            defender: defender,
+            min: min_move,
+            max: max_move,
+        })
+        s.conquered_this_turn = true
+        s.log.push("${s.players[s.current_player].name} conquered ${risiko.map.territory_name(to)}!")
+        s.attack_from = .None
+        s.attack_to = .None
+        return ok("Territory conquered - occupy it now")
+    }
+    if s.territories[from].armies < 2 {
+        s.log.push("Attack ended: not enough armies")
+        s.attack_from = .None
+        s.attack_to = .None
+    }
+    ok(msg)
+}
+
+
+// Occupation after conquest: move between min (dice rolled) and max (armies-1) troops in.
+// Elimination and card transfer are resolved once the territory is occupied.
+priv fn occupy_territory(mut s: risiko.state.GameState, armies: u8) -> ActionResult {
+    let .Some(pm) = s.pending_move else {
+        return err("No pending occupation")
+    }
+    if armies < pm.min || armies > pm.max {
+        return err("Move between ${pm.min} and ${pm.max} armies")
+    }
+    s.territories[pm.from].armies -= armies
+    s.territories[pm.to].armies = armies
+    s.pending_move = .None
+    s.log.push("Moved ${armies} armies into ${risiko.map.territory_name(pm.to)}")
+    if pm.defender != 255 && !s.players[pm.defender].eliminated {
+        let defender_has_territory = false
+        for t in s.territories {
+            if t.owner == pm.defender {
+                defender_has_territory = true
+                break
+            }
+        }
+        if !defender_has_territory {
+            s.players[pm.defender].eliminated = true
+            let stolen = s.players[pm.defender].cards.len()
+            let moved_cards = s.players[pm.defender].cards.clone()
+            for id in moved_cards {
+                s.players[s.current_player].cards.push(id)
+            }
+            s.players[pm.defender].cards = []
+            s.log.push("${s.players[s.current_player].name} eliminates ${s.players[pm.defender].name} and takes ${stolen} cards!")
+            if s.players[s.current_player].cards.len() >= 6 {
+                s.must_trade_now = true
+                s.log.push("${s.players[s.current_player].name} must trade in sets immediately (6+ cards)")
+            }
+        }
+    }
+    risiko.state.update_missions(mut s)
+    risiko.state.check_winner(mut s)
+    ok("Territory occupied")
+}
+// Draw a card when the attack phase ends after a conquest (official: end of turn, 1 card max).
+priv fn draw_earned_card(mut s: risiko.state.GameState) {
+    if s.conquered_this_turn && !s.card_drawn {
+        let card = risiko.state.draw_card(mut s)
+        if card is .Some(_) {
+            s.card_drawn = true
+            s.log.push("${s.players[s.current_player].name} earns a RISK card")
+        }
+    }
+}
+
+priv fn end_attack(mut s: risiko.state.GameState) -> ActionResult {
+    if s.must_trade_now {
+        return err("You must trade in cards first")
+    }
+    draw_earned_card(mut s)
+    s.attack_from = .None
+    s.attack_to = .None
+    s.phase = .Fortify
+    ok("Attack phase ended")
+}
+
+// Cancel only the current attack, stay in attack phase (official rules:
+// you may start as many different attacks per turn as you like).
+priv fn cancel_attack(mut s: risiko.state.GameState) -> ActionResult {
+    if s.phase != .Attack {
+        return err("Not in attack phase")
+    }
+    if s.must_trade_now {
+        return err("You must trade in cards first")
+    }
+    s.attack_from = .None
+    s.attack_to = .None
+    ok("Attack cancelled - choose a new attack or end the attack phase")
+}
+
+// === Fortify (exactly one move per turn, official rules) ===
+
+priv fn start_fortify(mut s: risiko.state.GameState, from: u8, to: u8) -> ActionResult {
+    if s.phase != .Fortify {
+        return err("Not in fortify phase")
+    }
+    if s.must_trade_now {
+        return err("You must trade in cards first")
+    }
+    if s.fortify_used {
+        return err("Already fortified this turn")
+    }
+    if from >= 42 || to >= 42 {
+        return err("Invalid territory")
+    }
+    if s.territories[from].owner != s.current_player || s.territories[to].owner != s.current_player {
+        return err("Both territories must be yours")
+    }
+    if !risiko.map.are_adjacent(from, to) {
+        return err("Territories are not adjacent")
+    }
+    if s.territories[from].armies < 2 {
+        return err("Need at least 2 armies to fortify")
+    }
+    s.fortify_from = .Some(from)
+    s.fortify_to = .Some(to)
+    ok("Fortify started")
+}
+
+priv fn resolve_fortify(mut s: risiko.state.GameState, armies: u8) -> ActionResult {
+    let from = s.fortify_from ?? 255
+    let to = s.fortify_to ?? 255
+    if from == 255 || to == 255 {
+        return err("No active fortify")
+    }
+    if armies == 0 || armies >= s.territories[from].armies {
+        return err("Invalid army count")
+    }
+    s.territories[from].armies -= armies
+    s.territories[to].armies += armies
+    s.fortify_used = true
+    s.log.push("Fortified ${risiko.map.territory_name(to)} with ${armies} armies from ${risiko.map.territory_name(from)}")
+    s.fortify_from = .None
+    s.fortify_to = .None
+    ok("Fortify complete")
+}
+
+priv fn end_fortify(mut s: risiko.state.GameState) -> ActionResult {
+    s.fortify_from = .None
+    s.fortify_to = .None
+    ok("Fortify skipped")
+}
+
+priv fn end_turn(mut s: risiko.state.GameState) -> ActionResult {
+    if s.phase == .GameOver {
+        return err("Game is over")
+    }
+    if s.must_trade_now {
+        return err("You must trade in cards first")
+    }
+    draw_earned_card(mut s)
+    risiko.state.next_player(mut s)
+    ok("Turn ended")
+}
+
+// === Secret Mission (physical cards, app tracks the claim) ===
+
+priv fn claim_mission(mut s: risiko.state.GameState) -> ActionResult {
+    if !s.mission_mode {
+        return err("Mission mode is not active")
+    }
+    if s.phase == .GameOver {
+        return err("Game is over")
+    }
+    if s.phase == .Setup || s.phase == .SetupPlace {
+        return err("Missions can only be claimed during your turn")
+    }
+    if s.must_trade_now {
+        return err("You must trade in cards first")
+    }
+    if !s.players[s.current_player].mission_done {
+        return err("Mission noch nicht erfüllt - weiterkämpfen!")
+    }
+    s.winner = s.current_player
+    s.phase = .GameOver
+    s.log.push("${s.players[s.current_player].name} reveals their secret mission and wins!")
+    ok("Mission accomplished!")
+}
+// === Tests ===
+
+priv fn new_test_state() -> risiko.state.GameState {
+    risiko.state.GameState.new(["A", "B"], ["#f00", "#00f"], false)
+}
+
+test "setup alternates single army placement" {
+    let s = new_test_state()
+    assert s.current_player == 0
+    assert s.players[0].armies_available == 40
+    let r = apply_action(mut s, .PlaceArmy { territory: 0 })
+    assert r.success
+    assert s.territories[0].owner == 0
+    assert s.players[0].armies_available == 39
+    assert s.current_player == 1
+    let r2 = apply_action(mut s, .PlaceArmy { territory: 1 })
+    assert r2.success
+    assert s.current_player == 0
+}
+
+test "setup claims all territories then switches to SetupPlace" {
+    let s = new_test_state()
+    for i in 0..42 {
+        let r = apply_action(mut s, .PlaceArmy { territory: i.to_u8() })
+        assert r.success
+    }
+    assert s.phase == .SetupPlace
+    assert s.players[0].armies_placed == 21
+    assert s.players[1].armies_placed == 21
+}
+
+test "setup completes after all armies placed" {
+    let s = new_test_state()
+    for i in 0..42 {
+        apply_action(mut s, .PlaceArmy { territory: i.to_u8() })
+    }
+    for i in 0..38 {
+        let p = s.current_player
+        let target: u8 = 255
+        for t in s.territories {
+            if t.owner == p {
+                target = t.id
+                break
+            }
+        }
+        assert target != 255
+        let r = apply_action(mut s, .PlaceArmy { territory: target })
+        assert r.success
+    }
+    assert s.phase == .Reinforce
+    assert s.current_player == 0
+    assert s.players[0].armies_placed == 40
+    assert s.players[1].armies_placed == 40
+}
+
+test "trade valid set three of a kind" {
+    let s = new_test_state()
+    s.phase = .Reinforce
+    s.players[0].armies_available = 0
+    s.players[0].cards = [0, 2, 5]
+    let r = apply_action(mut s, .TradeCards { cards: [0, 2, 5] })
+    assert r.success
+    assert s.players[0].cards.len() == 0
+    assert s.players[0].armies_available == 4
+    assert s.sets_traded == 1
+}
+
+test "trade invalid set rejected" {
+    let s = new_test_state()
+    s.phase = .Reinforce
+    s.players[0].armies_available = 0
+    s.players[0].cards = [0, 1, 2]
+    let r = apply_action(mut s, .TradeCards { cards: [0, 1, 2] })
+    assert !r.success
+    assert s.players[0].cards.len() == 3
+}
+
+test "trade one of each valid" {
+    let s = new_test_state()
+    s.phase = .Reinforce
+    s.players[0].armies_available = 0
+    s.players[0].cards = [0, 1, 4]
+    let r = apply_action(mut s, .TradeCards { cards: [0, 1, 4] })
+    assert r.success
+}
+
+test "trade with wild card valid" {
+    let s = new_test_state()
+    s.phase = .Reinforce
+    s.players[0].armies_available = 0
+    s.players[0].cards = [0, 1, 42]
+    let r = apply_action(mut s, .TradeCards { cards: [0, 1, 42] })
+    assert r.success
+}
+
+test "trade value sequence increases globally" {
+    let s = new_test_state()
+    s.phase = .Reinforce
+    s.players[0].armies_available = 0
+    s.players[0].cards = [0, 2, 5]
+    apply_action(mut s, .TradeCards { cards: [0, 2, 5] })
+    assert s.players[0].armies_available == 4
+    s.players[0].cards = [8, 12, 16]
+    apply_action(mut s, .TradeCards { cards: [8, 12, 16] })
+    assert s.players[0].armies_available == 10
+    assert risiko.state.trade_value(5) == 15
+    assert risiko.state.trade_value(6) == 20
+    assert risiko.state.trade_value(7) == 25
+}
+
+test "territory bonus plus two on owned territory" {
+    let s = new_test_state()
+    s.phase = .Reinforce
+    s.players[0].armies_available = 0
+    s.territories[0].owner = 0
+    s.territories[0].armies = 1
+    s.players[0].cards = [0, 2, 5]
+    let r = apply_action(mut s, .TradeCards { cards: [0, 2, 5] })
+    assert r.success
+    assert s.players[0].armies_available == 4
+    assert s.territories[0].armies == 3
+}
+
+test "must trade at five cards blocks attack" {
+    let s = new_test_state()
+    s.phase = .Reinforce
+    s.current_player = 0
+    s.players[0].armies_available = 0
+    s.players[0].cards = [0, 1, 2, 3, 4]
+    s.must_trade = true
+    s.territories[0].owner = 0
+    s.territories[0].armies = 5
+    s.territories[1].owner = 1
+    s.territories[1].armies = 1
+    let r = apply_action(mut s, .StartAttack { from: 0, to: 1 })
+    assert !r.success
+    let t = apply_action(mut s, .TradeCards { cards: [0, 1, 4] })
+    assert t.success
+    assert !s.must_trade
+    s.players[0].armies_available = 0
+    let r2 = apply_action(mut s, .StartAttack { from: 0, to: 1 })
+    assert r2.success
+}
+
+test "card drawn on conquest at end attack" {
+    let s = new_test_state()
+    s.phase = .Attack
+    s.current_player = 0
+    s.attack_from = .Some(0)
+    s.attack_to = .Some(1)
+    s.territories[0].owner = 0
+    s.territories[0].armies = 5
+    s.territories[1].owner = 1
+    s.territories[1].armies = 1
+    let r = apply_action(mut s, .ResolveAttack { attacker_dice: [6], defender_dice: [1] })
+    assert r.success
+    assert s.conquered_this_turn
+    assert s.pending_move is .Some(_)
+    // other actions blocked until occupation
+    let blocked = apply_action(mut s, .EndAttack)
+    assert !blocked.success
+    let occ = apply_action(mut s, .OccupyTerritory { armies: 3 })
+    assert occ.success
+    assert s.territories[1].armies == 3
+    assert s.territories[0].armies == 2
+    let deck_before = s.deck.len()
+    let e = apply_action(mut s, .EndAttack)
+    assert e.success
+    assert s.players[0].cards.len() == 1
+    assert s.deck.len() == deck_before - 1
+    assert s.phase == .Fortify
+    let e2 = apply_action(mut s, .EndTurn)
+    assert e2.success
+    assert s.players[0].cards.len() == 1
+}
+
+test "elimination transfers cards and forces trade at six" {
+    let s = risiko.state.GameState.new(["A", "B", "C"], ["#f00", "#0f0", "#00f"], false)
+    s.phase = .Attack
+    s.current_player = 0
+    s.attack_from = .Some(0)
+    s.attack_to = .Some(1)
+    s.territories[0].owner = 0
+    s.territories[0].armies = 5
+    s.territories[1].owner = 1
+    s.territories[1].armies = 1
+    s.territories[2].owner = 2
+    s.territories[2].armies = 1
+    s.players[1].cards = [10, 11, 12, 13, 14]
+    s.players[0].cards = [20, 21]
+    let r = apply_action(mut s, .ResolveAttack { attacker_dice: [6], defender_dice: [1] })
+    assert r.success
+    assert s.pending_move is .Some(_)
+    let occ = apply_action(mut s, .OccupyTerritory { armies: 1 })
+    assert occ.success
+    assert s.players[1].eliminated
+    assert s.players[1].cards.len() == 0
+    assert s.players[0].cards.len() == 7
+    assert s.must_trade_now
+    let e = apply_action(mut s, .EndAttack)
+    assert !e.success
+    let t = apply_action(mut s, .TradeCards { cards: [20, 21, 11] })
+    assert t.success
+    assert s.players[0].cards.len() == 4
+    assert !s.must_trade_now
+}
+
+test "fortify only once per turn" {
+    let s = new_test_state()
+    s.phase = .Fortify
+    s.current_player = 0
+    s.territories[0].owner = 0
+    s.territories[0].armies = 5
+    s.territories[1].owner = 0
+    s.territories[1].armies = 1
+    s.territories[5].owner = 0
+    s.territories[5].armies = 1
+    let r = apply_action(mut s, .StartFortify { from: 0, to: 1 })
+    assert r.success
+    let r2 = apply_action(mut s, .ResolveFortify { armies: 2 })
+    assert r2.success
+    assert s.fortify_used
+    let r3 = apply_action(mut s, .StartFortify { from: 0, to: 5 })
+    assert !r3.success
+}
+
+test "claim mission wins in mission mode when completed" {
+    let s = risiko.state.GameState.new(["A", "B"], ["#f00", "#00f"], true)
+    s.phase = .Reinforce
+    s.current_player = 1
+    s.players[1].mission_done = true
+    let r = apply_action(mut s, .ClaimMission)
+    assert r.success
+    assert s.phase == .GameOver
+    assert s.winner == 1
+}
+
+test "claim mission rejected when not completed" {
+    let s = risiko.state.GameState.new(["A", "B"], ["#f00", "#00f"], true)
+    s.phase = .Reinforce
+    s.current_player = 1
+    s.players[1].mission_done = false
+    let r = apply_action(mut s, .ClaimMission)
+    assert !r.success
+    assert s.phase != .GameOver
+}
+
+test "claim mission rejected without mission mode" {
+    let s = new_test_state()
+    s.phase = .Reinforce
+    let r = apply_action(mut s, .ClaimMission)
+    assert !r.success
+}
+test "missions are dealt in mission mode" {
+    let s = risiko.state.GameState.new(["A", "B", "C"], ["#f00", "#0f0", "#00f"], true)
+    for p in s.players {
+        assert p.mission is .Some(_)
+    }
+    // no mission mode -> no missions
+    let s2 = new_test_state()
+    for p in s2.players {
+        assert p.mission is .None
+    }
+}
+
+test "own color destroy mission becomes 24 territories" {
+    let s = risiko.state.GameState.new(["A", "B"], ["#f00", "#00f"], true)
+    for p in s.players {
+        if p.mission is .Some(m) {
+            // never a destroy-own-color mission
+            assert !(m.kind == 2 && m.color == p.id)
+        } else {
+            assert false
+        }
+    }
+}
+
+test "mission 18 territories with two armies" {
+    let s = new_test_state()
+    s.players[0].mission = .Some(risiko.state.Mission { kind: 0, color: 255, mask: 0, any_third: false })
+    // 17 territories with 2 armies -> not complete
+    for i in 0..17 {
+        s.territories[i].owner = 0
+        s.territories[i].armies = 2
+    }
+    assert !risiko.state.mission_completed(s, 0)
+    // 18th territory with only 1 army -> still not complete
+    s.territories[17].owner = 0
+    s.territories[17].armies = 1
+    assert !risiko.state.mission_completed(s, 0)
+    s.territories[17].armies = 2
+    assert risiko.state.mission_completed(s, 0)
+}
+
+test "mission 24 territories" {
+    let s = new_test_state()
+    s.players[0].mission = .Some(risiko.state.Mission { kind: 1, color: 255, mask: 0, any_third: false })
+    for i in 0..23 {
+        s.territories[i].owner = 0
+        s.territories[i].armies = 1
+    }
+    assert !risiko.state.mission_completed(s, 0)
+    s.territories[23].owner = 0
+    s.territories[23].armies = 1
+    assert risiko.state.mission_completed(s, 0)
+}
+
+test "mission destroy color" {
+    let s = risiko.state.GameState.new(["A", "B", "C"], ["#f00", "#0f0", "#00f"], false)
+    s.players[0].mission = .Some(risiko.state.Mission { kind: 2, color: 1, mask: 0, any_third: false })
+    s.territories[0].owner = 1
+    s.territories[0].armies = 3
+    assert !risiko.state.mission_completed(s, 0)
+    // target color loses last territory (by anyone)
+    s.territories[0].owner = 2
+    assert risiko.state.mission_completed(s, 0)
+}
+
+test "mission continents without third" {
+    let s = new_test_state()
+    // Asia (mask 16) + South America (mask 2) = 18
+    s.players[0].mission = .Some(risiko.state.Mission { kind: 3, color: 255, mask: 18, any_third: false })
+    // control South America only (territories 9-12)
+    for i in 9..13 {
+        s.territories[i].owner = 0
+        s.territories[i].armies = 1
+    }
+    assert !risiko.state.mission_completed(s, 0)
+    // also control Asia (territories 26-37)
+    for i in 26..38 {
+        s.territories[i].owner = 0
+        s.territories[i].armies = 1
+    }
+    assert risiko.state.mission_completed(s, 0)
+}
+
+test "mission continents with any third" {
+    let s = new_test_state()
+    // Europe (4) + South America (2) + any third = mask 6, any_third
+    s.players[0].mission = .Some(risiko.state.Mission { kind: 3, color: 255, mask: 6, any_third: true })
+    for i in 9..13 {
+        s.territories[i].owner = 0
+        s.territories[i].armies = 1
+    }
+    for i in 13..20 {
+        s.territories[i].owner = 0
+        s.territories[i].armies = 1
+    }
+    // Europe + SA controlled, but no third continent
+    assert !risiko.state.mission_completed(s, 0)
+    // add Australia (38-41) as third
+    for i in 38..42 {
+        s.territories[i].owner = 0
+        s.territories[i].armies = 1
+    }
+    assert risiko.state.mission_completed(s, 0)
+}
+
+test "update_missions sets done flag" {
+    let s = new_test_state()
+    s.mission_mode = true
+    s.players[0].mission = .Some(risiko.state.Mission { kind: 1, color: 255, mask: 0, any_third: false })
+    for i in 0..24 {
+        s.territories[i].owner = 0
+        s.territories[i].armies = 1
+    }
+    assert !s.players[0].mission_done
+    risiko.state.update_missions(mut s)
+    assert s.players[0].mission_done
+}

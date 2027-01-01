@@ -1,0 +1,490 @@
+namespace risiko.state
+
+@derive(std.Json, Copy, std.Eq)
+pub enum Phase {
+    Setup,
+    SetupPlace,
+    Reinforce,
+    Attack,
+    Fortify,
+    GameOver,
+}
+
+// Card symbols: 0=Infanterie, 1=Kavallerie, 2=Artillerie, 3=Wild
+pub const SYM_INFANTRY: u8 = 0
+pub const SYM_CAVALRY: u8 = 1
+pub const SYM_ARTILLERY: u8 = 2
+pub const SYM_WILD: u8 = 3
+
+pub const WILD_TERRITORY: u8 = 255
+pub const DECK_SIZE: u8 = 44
+
+@derive(std.Json, Copy)
+pub struct Card {
+    id: u8,
+    territory: u8,
+    symbol: u8,
+}
+
+// Symbol pro Territorium (0-41). Sechs Werte entsprechen dem offiziellen
+// Deck (Alaska=I, Alberta=K, Argentinien=I, Grossbritannien=A, Westeuropa=A,
+// Indien=K); der Rest ist eine ausgewogene 14/14/14-Verteilung.
+pub fn card_symbol(territory: u8) -> u8 {
+    match territory {
+        0 => 0, 1 => 1, 2 => 0, 3 => 1, 4 => 2, 5 => 0, 6 => 1,
+        7 => 2, 8 => 0, 9 => 0, 10 => 1, 11 => 2, 12 => 0, 13 => 2,
+        14 => 1, 15 => 2, 16 => 0, 17 => 1, 18 => 2, 19 => 2, 20 => 0,
+        21 => 1, 22 => 2, 23 => 0, 24 => 1, 25 => 2, 26 => 0, 27 => 1,
+        28 => 1, 29 => 2, 30 => 0, 31 => 1, 32 => 2, 33 => 0, 34 => 1,
+        35 => 2, 36 => 0, 37 => 1, 38 => 2, 39 => 0, 40 => 1, 41 => 2,
+        _ => 3,
+    }
+}
+
+pub fn card_by_id(id: u8) -> Card {
+    if id >= 42 {
+        Card { id: id, territory: WILD_TERRITORY, symbol: SYM_WILD }
+    } else {
+        Card { id: id, territory: id, symbol: card_symbol(id) }
+    }
+}
+
+pub fn symbol_name(symbol: u8) -> str {
+    match symbol {
+        0 => "Infanterie",
+        1 => "Kavallerie",
+        2 => "Artillerie",
+        _ => "Wild",
+    }
+}
+
+@derive(std.Json, Copy)
+pub struct PendingMove {
+    from: u8,
+    to: u8,
+    defender: u8,
+    min: u8,
+    max: u8,
+}
+
+// Secret mission. kind: 0=18 territories with 2+ armies, 1=24 territories,
+// 2=destroy all armies of player "color", 3=control continents in "mask"
+// (+ any one additional continent if any_third).
+@derive(std.Json, Copy)
+pub struct Mission {
+    kind: u8,
+    color: u8,
+    mask: u8,
+    any_third: bool,
+}
+
+@derive(std.Json)
+pub struct Player {
+    id: u8,
+    name: str,
+    color: str,
+    armies_available: u8,
+    armies_placed: u8,
+    cards: Vec<u8>
+    eliminated: bool = false,
+    mission: Option<Mission> = .None,
+    mission_done: bool = false,
+}
+
+@derive(std.Json, Copy)
+pub struct TerritoryState {
+    id: u8,
+    owner: u8,
+    armies: u8,
+}
+
+@derive(std.Json)
+pub struct GameState {
+    players: Vec<Player>,
+    territories: Vec<TerritoryState>,
+    current_player: u8,
+    phase: Phase,
+    turn_number: u64,
+    attack_from: Option<u8>,
+    attack_to: Option<u8>,
+    fortify_from: Option<u8>,
+    fortify_to: Option<u8>,
+    winner: u8 = 255,
+    log: Vec<str>,
+    conquered_this_turn: bool = false,
+    mission_mode: bool = false,
+    deck: Vec<u8>,
+    discard: Vec<u8>,
+    sets_traded: u8 = 0,
+    fortify_used: bool = false,
+    must_trade: bool = false,
+    must_trade_now: bool = false,
+    card_drawn: bool = false,
+    territory_bonus_used: bool = false,
+    pending_move: Option<PendingMove> = .None,
+}
+
+pub fn initial_armies(player_count: u8) -> u8 {
+    match player_count {
+        2 => 40,
+        3 => 35,
+        4 => 30,
+        5 => 25,
+        6 => 20,
+        _ => 20,
+    }
+}
+
+// Value of the next set traded in (global counter, official table).
+pub fn trade_value(sets_traded: u8) -> u8 {
+    match sets_traded {
+        0 => 4,
+        1 => 6,
+        2 => 8,
+        3 => 10,
+        4 => 12,
+        5 => 15,
+        n => 15 + (n - 5) * 5,
+    }
+}
+
+pub fn GameState.new(player_names: Vec<str>, player_colors: Vec<str>, mission_mode: bool) -> GameState {
+    let count = player_names.len().to_u8()
+    let start_armies = initial_armies(count)
+    let players: Vec<Player> = []
+    for i in 0..player_names.len() {
+        players.push(Player {
+            id: i.to_u8(),
+            name: player_names[i].clone(),
+            color: player_colors[i].clone(),
+            armies_available: start_armies,
+            armies_placed: 0,
+            cards: [],
+            eliminated: false,
+        })
+    }
+    
+    let territories: Vec<TerritoryState> = []
+    for i in 0..42 {
+        territories.push(TerritoryState { id: i.to_u8(), owner: 255, armies: 0 })
+    }
+    
+    let deck: Vec<u8> = []
+    for i in 0..DECK_SIZE {
+        deck.push(i)
+    }
+    let rng = std.rand.seeded(std.perf.now_ns())
+    rng.shuffle(mut deck)
+    
+    if mission_mode {
+        let mdeck: Vec<Mission> = []
+        mdeck.push(Mission { kind: 0, color: 255, mask: 0, any_third: false })
+        mdeck.push(Mission { kind: 1, color: 255, mask: 0, any_third: false })
+        for i in 0..count {
+            mdeck.push(Mission { kind: 2, color: i, mask: 0, any_third: false })
+        }
+        mdeck.push(Mission { kind: 3, color: 255, mask: 18, any_third: false })
+        mdeck.push(Mission { kind: 3, color: 255, mask: 24, any_third: false })
+        mdeck.push(Mission { kind: 3, color: 255, mask: 9, any_third: false })
+        mdeck.push(Mission { kind: 3, color: 255, mask: 33, any_third: false })
+        mdeck.push(Mission { kind: 3, color: 255, mask: 6, any_third: true })
+        mdeck.push(Mission { kind: 3, color: 255, mask: 36, any_third: true })
+        rng.shuffle(mut mdeck)
+        for i in 0..player_names.len() {
+            let m = mdeck[i]
+            if m.kind == 2 && m.color == i.to_u8() {
+                players[i].mission = .Some(Mission { kind: 1, color: 255, mask: 0, any_third: false })
+            } else {
+                players[i].mission = .Some(m)
+            }
+        }
+    }
+    
+    GameState {
+        players: players,
+        territories: territories,
+        current_player: 0,
+        phase: .Setup,
+        turn_number: 1,
+        attack_from: .None,
+        attack_to: .None,
+        fortify_from: .None,
+        fortify_to: .None,
+        winner: 255,
+        log: ["Game started"],
+        conquered_this_turn: false,
+        mission_mode: mission_mode,
+        deck: deck,
+        discard: [],
+        sets_traded: 0,
+        fortify_used: false,
+        must_trade: false,
+        must_trade_now: false,
+        card_drawn: false,
+        territory_bonus_used: false,
+        pending_move: .None,
+    }
+}
+
+pub fn reinforcement_count(s: GameState, player_id: u8) -> u8 {
+    let count: u8 = 0
+    for t in s.territories {
+        if t.owner == player_id {
+            count += 1
+        }
+    }
+    let armies: u8 = count / 3
+    let final_armies = if armies < 3 { 3 } else { armies }
+    let bonus: u8 = 0
+    for c in 0..6 {
+        let territories_in_continent = risiko.map.continent_territories(c.to_u8())
+        let all_owned = true
+        for t_id in territories_in_continent {
+            if s.territories[t_id].owner != player_id {
+                all_owned = false
+                break
+            }
+        }
+        if all_owned {
+            bonus += risiko.map.continent_bonus(c.to_u8())
+        }
+    }
+    final_armies + bonus
+}
+
+// Debug scenarios for quick testing without playing through setup.
+// scenario: 1=attack (all territories dealt, current player can attack
+// immediately), 2=reinforce (armies still to place), 3=cards (5 cards on
+// hand, must trade). All territories get 3 armies, dealt round-robin.
+pub fn debug_state(player_names: Vec<str>, player_colors: Vec<str>, mission_mode: bool, scenario: u8) -> GameState {
+    let s = GameState.new(player_names, player_colors, mission_mode)
+    apply_debug_scenario(mut s, scenario)
+    s
+}
+
+priv fn apply_debug_scenario(mut s: GameState, scenario: u8) {
+    let count = s.players.len().to_u8()
+    let territories: Vec<TerritoryState> = []
+    let owner: u8 = 0
+    for i in 0..42 {
+        territories.push(TerritoryState { id: i.to_u8(), owner: owner, armies: 3 })
+        owner += 1
+        if owner >= count {
+            owner = 0
+        }
+    }
+    s.territories = territories
+    s.phase = .Reinforce
+    s.current_player = 0
+    s.turn_number = 1
+    s.attack_from = .None
+    s.attack_to = .None
+    s.fortify_from = .None
+    s.fortify_to = .None
+    s.pending_move = .None
+    s.winner = 255
+    s.fortify_used = false
+    s.conquered_this_turn = false
+    s.card_drawn = false
+    s.territory_bonus_used = false
+    s.must_trade_now = false
+    s.must_trade = false
+    if scenario == 3 {
+        let hand: Vec<u8> = []
+        for id in 0..5 {
+            hand.push(id.to_u8())
+        }
+        s.players[0].cards = hand
+        let rest: Vec<u8> = []
+        for id in s.deck.clone() {
+            if id >= 5 {
+                rest.push(id)
+            }
+        }
+        s.deck = rest
+        s.must_trade = true
+        s.players[0].armies_available = reinforcement_count(s, 0)
+        s.log.push("Debug-Szenario: Kartentausch (5 Karten auf der Hand)")
+    } else if scenario == 2 {
+        s.players[0].armies_available = reinforcement_count(s, 0)
+        s.log.push("Debug-Szenario: Verstärkung (Armeen noch platzieren)")
+    } else {
+        s.players[0].armies_available = 0
+        s.log.push("Debug-Szenario: Angriff (sofort angreifen)")
+    }
+}
+
+// Draw one card for the current player. Reshuffles discard pile if deck is empty.
+pub fn draw_card(mut s: GameState) -> Option<u8> {
+    if s.deck.len() == 0 {
+        if s.discard.len() == 0 {
+            return .None
+        }
+        let rng = std.rand.seeded(std.perf.now_ns())
+        rng.shuffle(mut s.discard)
+        s.deck = s.discard
+        s.discard = []
+    }
+    let card = s.deck.pop() ?? 255
+    if card == 255 {
+        return .None
+    }
+    s.players[s.current_player].cards.push(card)
+    .Some(card)
+}
+
+pub fn check_elimination(mut s: GameState) {
+    for i in 0..s.players.len() {
+        let has_territory = false
+        for t in s.territories {
+            if t.owner == i.to_u8() {
+                has_territory = true
+                break
+            }
+        }
+        if !has_territory && !s.players[i].eliminated {
+            s.players[i].eliminated = true
+            s.log.push("Player ${s.players[i].name} has been eliminated!")
+        }
+    }
+}
+
+pub fn check_winner(mut s: GameState) -> bool {
+    let active_players: u8 = 0
+    let last_active: u8 = 255
+    for p in s.players {
+        if !p.eliminated {
+            active_players += 1
+            last_active = p.id
+        }
+    }
+    if active_players == 1 {
+        s.winner = last_active
+        s.phase = .GameOver
+        s.log.push("Player ${s.players[last_active].name} wins the game!")
+        return true
+    }
+    false
+}
+
+pub fn next_player(mut s: GameState) {
+    loop {
+        s.current_player += 1
+        if s.current_player >= s.players.len().to_u8() {
+            s.current_player = 0
+            s.turn_number += 1
+        }
+        if !s.players[s.current_player].eliminated {
+            break
+        }
+    }
+    s.phase = .Reinforce
+    s.attack_from = .None
+    s.attack_to = .None
+    s.fortify_from = .None
+    s.fortify_to = .None
+    s.conquered_this_turn = false
+    s.fortify_used = false
+    s.card_drawn = false
+    s.territory_bonus_used = false
+    s.must_trade_now = false
+    s.must_trade = s.players[s.current_player].cards.len() >= 5
+    let count = reinforcement_count(s, s.current_player)
+    s.players[s.current_player].armies_available = count
+    s.log.push("Turn ${s.turn_number}: ${s.players[s.current_player].name} turn (${count} armies)")
+    if s.must_trade {
+        s.log.push("${s.players[s.current_player].name} must trade in a set (5+ cards)")
+    }
+    update_missions(mut s)
+}
+// === Secret missions ===
+
+pub fn continent_bit(c: u8) -> u8 {
+    match c {
+        0 => 1,
+        1 => 2,
+        2 => 4,
+        3 => 8,
+        4 => 16,
+        _ => 32,
+    }
+}
+
+pub fn mask_has(mask: u8, c: u8) -> bool {
+    (mask / continent_bit(c)) % 2 == 1
+}
+
+pub fn mission_completed(s: GameState, player_id: u8) -> bool {
+    let .Some(m) = s.players[player_id].mission else {
+        return false
+    }
+    if m.kind == 0 {
+        let count: u8 = 0
+        for t in s.territories {
+            if t.owner == player_id && t.armies >= 2 {
+                count += 1
+            }
+        }
+        return count >= 18
+    }
+    if m.kind == 1 {
+        let count: u8 = 0
+        for t in s.territories {
+            if t.owner == player_id {
+                count += 1
+            }
+        }
+        return count >= 24
+    }
+    if m.kind == 2 {
+        for t in s.territories {
+            if t.owner == m.color {
+                return false
+            }
+        }
+        return true
+    }
+    let controlled: u8 = 0
+    for c in 0..6 {
+        let territories_in_continent = risiko.map.continent_territories(c.to_u8())
+        let all_owned = true
+        for t_id in territories_in_continent {
+            if s.territories[t_id].owner != player_id {
+                all_owned = false
+                break
+            }
+        }
+        if all_owned {
+            controlled += continent_bit(c.to_u8())
+        }
+    }
+    for c in 0..6 {
+        if mask_has(m.mask, c.to_u8()) && !mask_has(controlled, c.to_u8()) {
+            return false
+        }
+    }
+    if m.any_third {
+        for c in 0..6 {
+            if !mask_has(m.mask, c.to_u8()) && mask_has(controlled, c.to_u8()) {
+                return true
+            }
+        }
+        return false
+    }
+    true
+}
+
+// Re-evaluate all mission completion flags. Called after board changes and at turn start.
+// Deliberately logs nothing: completion is private information.
+pub fn update_missions(mut s: GameState) {
+    if !s.mission_mode {
+        return
+    }
+    for i in 0..s.players.len() {
+        if !s.players[i].eliminated && !s.players[i].mission_done {
+            if mission_completed(s, i.to_u8()) {
+                s.players[i].mission_done = true
+            }
+        }
+    }
+}

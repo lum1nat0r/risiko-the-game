@@ -1,0 +1,98 @@
+namespace risiko.server
+
+@derive(std.Json)
+pub struct NewGameRequest {
+    player_names: Vec<str>,
+    player_colors: Vec<str>,
+    mission_mode: bool = false,
+    debug: u8 = 0,
+}
+
+@derive(std.Json)
+pub struct ActionRequest {
+    state: risiko.state.GameState,
+    action: risiko.rules.Action,
+}
+
+@derive(std.Json)
+pub struct ActionResponse {
+    success: bool,
+    message: str,
+    state: risiko.state.GameState,
+}
+
+pub layer RisikoApp: http.App needs { std.sys.Fs } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(http.Method.Get, "/", 0u32)?
+        b.add(http.Method.Get, "/style.css", 1u32)?
+        b.add(http.Method.Get, "/game.js", 2u32)?
+        b.add(http.Method.Get, "/map-data.js", 3u32)?
+        b.add(http.Method.Post, "/api/new", 4u32)?
+        b.add(http.Method.Post, "/api/action", 5u32)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        match req.route_id() {
+            0u32 => serve_static("index.html", "text/html; charset=utf-8"),
+            1u32 => serve_static("style.css", "text/css; charset=utf-8"),
+            2u32 => serve_static("game.js", "application/javascript; charset=utf-8"),
+            3u32 => serve_static("map-data.js", "application/javascript; charset=utf-8"),
+            4u32 => handle_new_game(mut req),
+            5u32 => handle_action(mut req),
+            _ => http.Response.status(404u16),
+        }
+    }
+}
+
+priv fn serve_static(path: str, content_type: str) -> http.Response needs { std.sys.Fs } {
+    let full_path = "web/${path}"
+    try {
+        let content = std.sys.Fs.read_text(full_path)?
+        http.Response.ok(move content)
+            .with_content_type(content_type)
+            .with_header("Cache-Control", "no-store, must-revalidate")
+    } catch {
+        std.sys.IoError { .. } => http.Response.status(404u16),
+        std.Malformed { .. } => http.Response.status(404u16),
+    }
+}
+
+priv fn handle_new_game(mut req: http.Request) -> http.Response {
+    try {
+        let body: NewGameRequest = req.json<NewGameRequest>()?
+        if body.player_names.len() < 2 || body.player_names.len() > 6 {
+            return http.Response.json(400u16, ActionResponse {
+                success: false,
+                message: "Need 2-6 players",
+                state: risiko.state.GameState.new([], [], false),
+            })
+        }
+        let state = if body.debug > 0 {
+            risiko.state.debug_state(body.player_names, body.player_colors, body.mission_mode, body.debug)
+        } else {
+            risiko.state.GameState.new(body.player_names, body.player_colors, body.mission_mode)
+        }
+        http.Response.json(200u16, ActionResponse {
+            success: true,
+            message: "Game created",
+            state: state,
+        })
+    } catch {
+        http.Answered { answer } => answer,
+    }
+}
+
+priv fn handle_action(mut req: http.Request) -> http.Response {
+    try {
+        let body: ActionRequest = req.json<ActionRequest>()?
+        let ActionRequest { state, action } = body
+        let result = risiko.rules.apply_action(mut state, action)
+        http.Response.json(200u16, ActionResponse {
+            success: result.success,
+            message: result.message,
+            state: state,
+        })
+    } catch {
+        http.Answered { answer } => answer,
+    }
+}

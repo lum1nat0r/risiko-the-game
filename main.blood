@@ -1,0 +1,13 @@
+namespace risiko
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { std.sys.Host, risiko.server.RisikoApp } {
+        try {
+            http.serve(8080u16)?
+            0
+        } catch {
+            std.sys.IoError { .. } => 1,
+            http.RouteConflict.Duplicate { .. } | http.RouteConflict.AmbiguousParam { .. } | http.RouteConflict.AmbiguousAffix { .. } | http.RouteConflict.DuplicateRouteId { .. } | http.RouteConflict.InvalidPattern { .. } | http.RouteConflict.BacktrackLimitExceeded { .. } => 1,
+        }
+    }
+}

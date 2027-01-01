@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Risiko</title>
+    <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+    <div id="app">
+        <!-- Setup Screen -->
+        <div id="setup-screen" class="screen">
+            <h1>Risiko</h1>
+            <div class="setup-form">
+                <label>Anzahl Spieler:</label>
+                <select id="player-count">
+                    <option value="2">2</option>
+                    <option value="3">3</option>
+                    <option value="4" selected>4</option>
+                    <option value="5">5</option>
+                    <option value="6">6</option>
+                </select>
+                <div id="player-names"></div>
+                <label class="mission-toggle">
+                    <input type="checkbox" id="mission-mode">
+                    Geheimmissionen (physische Missionskarten)
+                </label>
+                <button id="missions-info" class="btn-secondary" type="button">Missions-Übersicht</button>
+                <label for="debug-scenario">Debug-Spielstand (zum Testen):</label>
+                <select id="debug-scenario">
+                    <option value="0">Normaler Spielstart</option>
+                    <option value="1">Angriff: alle Gebiete verteilt, Spieler 1 kann sofort angreifen</option>
+                    <option value="2">Verstärkung: alle Gebiete verteilt, Armeen noch platzieren</option>
+                    <option value="3">Kartentausch: Spieler 1 hat 5 Karten auf der Hand</option>
+                </select>
+                <button id="start-game" class="btn-primary">Spiel starten</button>
+                <p id="build-version" class="build-version"></p>
+            </div>
+        </div>
+
+        <!-- Game Screen -->
+        <div id="game-screen" class="screen hidden">
+            <header id="game-header">
+                <div id="current-player"></div>
+                <div id="phase-indicator"></div>
+                <div id="armies-available"></div>
+            </header>
+            <div id="player-bar"></div>
+            <main id="board-container">
+                <svg id="board" viewBox="0 0 1000 500" preserveAspectRatio="xMidYMid meet"></svg>
+            </main>
+            <footer id="game-footer">
+                <div id="message"></div>
+                <div id="action-buttons"></div>
+            </footer>
+        </div>
+
+        <!-- Dice Input Modal: step 1 = dice count, step 2 = values -->
+        <div id="dice-modal" class="modal hidden">
+            <div class="modal-content">
+                <h2>Würfeln</h2>
+                <div id="dice-count-step">
+                    <div class="dice-section">
+                        <h3>Angreifer: Wie viele Würfel? (max <span id="attacker-max">0</span>)</h3>
+                        <div id="attacker-count-buttons" class="dice-row"></div>
+                    </div>
+                    <div class="dice-section">
+                        <h3>Verteidiger: Wie viele Würfel? (max <span id="defender-max">0</span>)</h3>
+                        <div id="defender-count-buttons" class="dice-row"></div>
+                    </div>
+                    <div class="modal-buttons">
+                        <button id="dice-count-next" class="btn-primary">Weiter</button>
+                        <button id="dice-cancel" class="btn-secondary">Abbrechen</button>
+                    </div>
+                </div>
+                <div id="dice-value-step" class="hidden">
+                    <div class="dice-section">
+                        <h3>Angreifer (<span id="attacker-dice-count">0</span> Würfel)</h3>
+                        <div id="attacker-dice"></div>
+                    </div>
+                    <div class="dice-section">
+                        <h3>Verteidiger (<span id="defender-dice-count">0</span> Würfel)</h3>
+                        <div id="defender-dice"></div>
+                    </div>
+                    <div class="modal-buttons">
+                        <button id="dice-submit" class="btn-primary">Bestätigen</button>
+                        <button id="dice-back" class="btn-secondary">Zurück</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Fortify Modal -->
+        <div id="fortify-modal" class="modal hidden">
+            <div class="modal-content">
+                <h2>Truppen verschieben</h2>
+                <p id="fortify-info"></p>
+                <input type="range" id="fortify-armies" min="1" value="1">
+                <div id="fortify-count">1</div>
+                <div class="modal-buttons">
+                    <button id="fortify-submit" class="btn-primary">Verschieben</button>
+                    <button id="fortify-cancel" class="btn-secondary">Abbrechen</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- Card Privacy Modal -->
+        <div id="cards-modal" class="modal hidden">
+            <div class="modal-content">
+                <div id="cards-cover">
+                    <h2 id="cards-cover-title">Karten</h2>
+                    <p id="cards-cover-text"></p>
+                    <div class="modal-buttons">
+                        <button id="cards-reveal" class="btn-primary">Karten aufdecken</button>
+                        <button id="cards-close-cover" class="btn-secondary">Schließen</button>
+                    </div>
+                </div>
+                <div id="cards-revealed" class="hidden">
+                    <h2 id="cards-title">Deine Karten</h2>
+                    <p id="cards-hint"></p>
+                    <div id="cards-grid"></div>
+                    <p id="trade-info"></p>
+                    <div class="modal-buttons">
+                        <button id="trade-submit" class="btn-primary">Set eintauschen</button>
+                        <button id="cards-hide" class="btn-secondary">Verbergen</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Missions Reference Modal -->
+        <div id="missions-modal" class="modal hidden">
+            <div class="modal-content">
+                <h2>Geheimmissionen (Referenz)</h2>
+                <p class="missions-note">Für das physische Spiel: diese Missionen auf Karten schreiben, mischen und verdeckt austeilen. Bei weniger als 6 Spielern entfern der "General" die Missionen der nicht vergebenen Farben.</p>
+                <ul id="missions-list"></ul>
+                <div class="modal-buttons">
+                    <button id="missions-close" class="btn-primary">Schließen</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- Mission Claim Confirm Modal -->
+        <div id="claim-modal" class="modal hidden">
+            <div class="modal-content">
+                <h2>Mission erfüllt?</h2>
+                <p id="claim-text"></p>
+                <div class="modal-buttons">
+                    <button id="claim-confirm" class="btn-primary">Ja, Mission aufdecken</button>
+                    <button id="claim-cancel" class="btn-secondary">Abbrechen</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- Occupation Modal (after conquest) -->
+        <div id="occupy-modal" class="modal hidden">
+            <div class="modal-content">
+                <h2>Gebiet besetzen</h2>
+                <p id="occupy-info"></p>
+                <input type="range" id="occupy-armies" min="1" value="1">
+                <div id="occupy-count">1</div>
+                <p id="occupy-hint" class="missions-note"></p>
+                <div class="modal-buttons">
+                    <button id="occupy-submit" class="btn-primary">Truppen nachrücken</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- Mission View Modal (confirm + reveal) -->
+        <div id="mission-view-modal" class="modal hidden">
+            <div class="modal-content">
+                <div id="mission-confirm">
+                    <h2>Geheimmission anzeigen?</h2>
+                    <p id="mission-confirm-text"></p>
+                    <div class="modal-buttons">
+                        <button id="mission-reveal-confirm" class="btn-primary">Ja, anzeigen</button>
+                        <button id="mission-reveal-cancel" class="btn-secondary">Abbrechen</button>
+                    </div>
+                </div>
+                <div id="mission-revealed" class="hidden">
+                    <h2 id="mission-view-title">Deine Geheimmission</h2>
+                    <div id="mission-text" class="mission-text-box"></div>
+                    <p id="mission-status"></p>
+                    <div class="modal-buttons">
+                        <button id="mission-hide" class="btn-primary">Verbergen</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Turn Notification Modal (player change / placement / attack) -->
+        <div id="notif-modal" class="modal hidden">
+            <div class="modal-content" id="notif-content">
+                <h2 id="notif-title"></h2>
+                <p id="notif-text"></p>
+                <div class="modal-buttons">
+                    <button id="notif-ok" class="btn-primary">OK</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- Game Over Modal -->
+        <div id="gameover-modal" class="modal hidden">
+            <div class="modal-content">
+                <h1 id="winner-text"></h1>
+                <p id="winner-detail"></p>
+                <button id="new-game" class="btn-primary">Neues Spiel</button>
+            </div>
+        </div>
+    </div>
+    <script src="/map-data.js"></script>
+    <script src="/game.js"></script>
+</body>
+</html>
