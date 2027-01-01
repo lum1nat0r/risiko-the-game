@@ -1,6 +1,6 @@
 // Risiko - Game Frontend
 
-const BUILD_VERSION = '2024-dice-result-visual';
+const BUILD_VERSION = '2024-attack-dim-fix';
 
 window.addEventListener('error', (e) => {
     const msgEl = document.getElementById('message');
@@ -23,6 +23,339 @@ let maxDefenderDice = 0;
 let selectedCards = [];
 let cardsRevealed = false;
 let previousState = null; // for single-level undo
+
+// === Sound Engine (file-based WAV playback via Web Audio API) ===
+const Sound = (() => {
+    let ctx = null;
+    let muted = localStorage.getItem('risiko-muted') === '1';
+    let unlocked = false;
+    const rawData = {};   // raw ArrayBuffers, fetched without AudioContext
+    const buffers = {};   // decoded AudioBuffers, filled after unlock
+    const Files = {
+        placeClaim: 'sounds/place-claim.wav',
+        placeArmy: 'sounds/place-army.wav',
+        tradeCards: 'sounds/trade-cards.wav',
+        startAttack: 'sounds/start-attack.wav',
+        diceRoll: 'sounds/dice-roll.wav',
+        attackWin: 'sounds/attack-win.wav',
+        attackLose: 'sounds/attack-lose.wav',
+        conquer: 'sounds/conquer.wav',
+        fortify: 'sounds/fortify.wav',
+        endTurn: 'sounds/end-turn.wav',
+        playerChange: 'sounds/player-change.wav',
+        eliminated: 'sounds/eliminated.wav',
+        victory: 'sounds/victory.wav',
+        error: 'sounds/error.wav',
+    };
+
+    // Browsers block AudioContext until a user gesture. Create it lazily
+    // on first interaction, then decode all prefetched buffers.
+    function unlock() {
+        if (unlocked) return;
+        unlocked = true;
+        ctx = new (window.AudioContext || window.webkitAudioContext)();
+        if (ctx.state === 'suspended') ctx.resume();
+        // Decode all prefetched raw data now that we have a context
+        for (const [key, arr] of Object.entries(rawData)) {
+            ctx.decodeAudioData(arr.slice(0)).then(buf => { buffers[key] = buf; })
+                .catch(e => console.warn('Decode failed:', key, e));
+        }
+    }
+
+    function ensureCtx() {
+        if (!ctx) unlock();
+        if (ctx && ctx.state === 'suspended') ctx.resume();
+        return ctx;
+    }
+
+    // Fetch raw WAV data without needing an AudioContext (avoids autoplay block)
+    async function loadAll() {
+        const entries = Object.entries(Files);
+        await Promise.all(entries.map(async ([key, url]) => {
+            try {
+                const resp = await fetch(url);
+                rawData[key] = await resp.arrayBuffer();
+            } catch (e) {
+                console.warn('Sound fetch failed:', key, e);
+            }
+        }));
+        // If context already exists (e.g. reload after interaction), decode now
+        if (ctx) {
+            for (const [key, arr] of Object.entries(rawData)) {
+                ctx.decodeAudioData(arr.slice(0)).then(buf => { buffers[key] = buf; }).catch(() => {});
+            }
+        }
+    }
+
+    function play(key, vol) {
+        if (muted) return;
+        const c = ensureCtx();
+        if (!c || !buffers[key]) return;
+        const src = c.createBufferSource();
+        src.buffer = buffers[key];
+        const gain = c.createGain();
+        gain.gain.value = vol || 1.0;
+        src.connect(gain).connect(c.destination);
+        src.start();
+    }
+
+    return {
+        get muted() { return muted; },
+        loadAll,
+        unlock,
+        toggle() {
+            muted = !muted;
+            localStorage.setItem('risiko-muted', muted ? '1' : '0');
+            return muted;
+        },
+        placeClaim()  { play('placeClaim'); },
+        placeArmy()   { play('placeArmy', 0.7); },
+        tradeCards()  { play('tradeCards'); },
+        startAttack() { play('startAttack'); },
+        diceRoll()    { play('diceRoll'); },
+        attackWin()   { play('attackWin'); },
+        attackLose()  { play('attackLose'); },
+        conquer()     { play('conquer'); },
+        fortify()     { play('fortify', 0.7); },
+        endTurn()     { play('endTurn', 0.7); },
+        playerChange(){ play('playerChange', 0.8); },
+        eliminated()  { play('eliminated'); },
+        victory()     { play('victory'); },
+        error()       { play('error', 0.8); },
+    };
+})();
+
+// === 3D Dice Animation (CSS 3D transforms) ===
+const Dice3D = (() => {
+    const PIP_MAP = {
+        1: [4],
+        2: [0, 8],
+        3: [0, 4, 8],
+        4: [0, 2, 6, 8],
+        5: [0, 2, 4, 6, 8],
+        6: [0, 2, 3, 5, 6, 8],
+    };
+
+    // Standard die: opposite faces sum to 7.
+    // Given the front value, compute all 6 face values.
+    // Arrangement: front=V, back=7-V, then remaining 4 values on
+    // top/right/bottom/left such that top+bottom=7 and left+right=7.
+    function faceValues(front) {
+        const back = 7 - front;
+        const remaining = [1, 2, 3, 4, 5, 6].filter(v => v !== front && v !== back);
+        // Pick top from remaining, bottom = 7-top, then left/right from what's left
+        const top = remaining[0];
+        const bottom = 7 - top;
+        const leftRight = remaining.filter(v => v !== top && v !== bottom);
+        const right = leftRight[0];
+        const left = 7 - right;
+        return { front, back, top, bottom, left, right };
+    }
+
+    function buildDie(value, color) {
+        const fv = faceValues(value);
+        const die = document.createElement('div');
+        die.className = 'dice-3d';
+        die.style.setProperty('--dice-color', color || '#e74c3c');
+        const faces = [
+            ['front', fv.front], ['back', fv.back],
+            ['right', fv.right], ['left', fv.left],
+            ['top', fv.top], ['bottom', fv.bottom],
+        ];
+        faces.forEach(([name, val]) => {
+            const face = document.createElement('div');
+            face.className = 'dice-face dice-' + name;
+            const pips = PIP_MAP[val] || [];
+            for (let p = 0; p < 9; p++) {
+                const pip = document.createElement('span');
+                pip.className = 'dice-pip' + (pips.includes(p) ? ' visible' : '');
+                face.appendChild(pip);
+            }
+            die.appendChild(face);
+        });
+        return die;
+    }
+
+    // Roll dice: tumble in from the side, decelerate, land showing the
+    // rolled value on the front face. Ends at a multiple of 360deg so
+    // the front face (which has the target value) faces the viewer.
+    function roll(attackerValues, defenderValues, onDone) {
+        const overlay = document.getElementById('dice-3d-overlay');
+        if (!overlay) { if (onDone) onDone(); return; }
+        overlay.innerHTML = '';
+        overlay.classList.remove('hidden');
+
+        const allValues = [
+            ...attackerValues.map(v => ({ v, side: 'attacker' })),
+            ...defenderValues.map(v => ({ v, side: 'defender' })),
+        ];
+
+        const total = allValues.length;
+        const dice = allValues.map((d, i) => {
+            const color = d.side === 'attacker' ? '#e74c3c' : '#3498db';
+            const die = buildDie(d.v, color);
+            // Stagger start, spread landing positions horizontally
+            const delay = i * 0.15;
+            const landX = (50 + (i - (total - 1) / 2) * 18); // vw, centered spread
+            // Random tumble direction, but always ends at multiple of 360
+            const spinsX = 2 + Math.floor(Math.random() * 2); // 2-3 full X spins
+            const spinsY = 2 + Math.floor(Math.random() * 2); // 2-3 full Y spins
+            const dir = Math.random() > 0.5 ? 1 : -1;
+            die.style.setProperty('--roll-delay', delay + 's');
+            die.style.setProperty('--land-x', landX + 'vw');
+            die.style.setProperty('--spin-x', (spinsX * 360 * dir) + 'deg');
+            die.style.setProperty('--spin-y', (spinsY * 360 * dir) + 'deg');
+            die.style.setProperty('--from-x', (landX < 50 ? -40 : 40) + 'vw');
+            die.classList.add('rolling');
+            overlay.appendChild(die);
+            return die;
+        });
+
+        // Total animation: delay + 1.4s roll + 0.6s show result
+        const maxDelay = (total - 1) * 0.15;
+        setTimeout(() => {
+            overlay.classList.add('hidden');
+            overlay.innerHTML = '';
+            if (onDone) onDone();
+        }, (maxDelay + 2.2) * 1000);
+    }
+
+    return { roll };
+})();
+
+// === Particle System (canvas overlay on the board) ===
+const Particles = (() => {
+    let canvas = null;
+    let ctx = null;
+    let particles = [];
+    let rafId = null;
+
+    function init() {
+        canvas = document.getElementById('particle-canvas');
+        if (!canvas) return;
+        ctx = canvas.getContext('2d');
+        resize();
+        window.addEventListener('resize', resize);
+    }
+
+    function resize() {
+        if (!canvas) return;
+        const board = document.getElementById('board');
+        if (!board) return;
+        const rect = board.getBoundingClientRect();
+        canvas.width = rect.width;
+        canvas.height = rect.height;
+        canvas.style.width = rect.width + 'px';
+        canvas.style.height = rect.height + 'px';
+    }
+
+    function spawn(x, y, count, colors, opts) {
+        if (!ctx) return;
+        opts = opts || {};
+        for (let i = 0; i < count; i++) {
+            const angle = Math.random() * Math.PI * 2;
+            const speed = (opts.speed || 3) * (0.5 + Math.random() * 0.5);
+            particles.push({
+                x, y,
+                vx: Math.cos(angle) * speed,
+                vy: Math.sin(angle) * speed - (opts.upward || 0),
+                life: 1.0,
+                decay: 0.01 + Math.random() * 0.02,
+                size: (opts.size || 4) * (0.5 + Math.random() * 0.5),
+                color: colors[Math.floor(Math.random() * colors.length)],
+                gravity: opts.gravity !== undefined ? opts.gravity : 0.05,
+                shape: opts.shape || 'circle',
+            });
+        }
+        if (!rafId) tick();
+    }
+
+    function tick() {
+        if (!ctx || !canvas) { rafId = null; return; }
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        particles = particles.filter(p => p.life > 0);
+        for (const p of particles) {
+            p.x += p.vx;
+            p.y += p.vy;
+            p.vy += p.gravity;
+            p.life -= p.decay;
+            ctx.globalAlpha = Math.max(0, p.life);
+            ctx.fillStyle = p.color;
+            if (p.shape === 'rect') {
+                ctx.fillRect(p.x - p.size / 2, p.y - p.size / 2, p.size, p.size * 0.6);
+            } else {
+                ctx.beginPath();
+                ctx.arc(p.x, p.y, p.size * p.life, 0, Math.PI * 2);
+                ctx.fill();
+            }
+        }
+        ctx.globalAlpha = 1.0;
+        if (particles.length > 0) {
+            rafId = requestAnimationFrame(tick);
+        } else {
+            rafId = null;
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+        }
+    }
+
+    // Convert SVG board coords to canvas coords
+    function boardToCanvas(svgX, svgY) {
+        const board = document.getElementById('board');
+        if (!board || !canvas) return { x: 0, y: 0 };
+        const rect = board.getBoundingClientRect();
+        const vb = board.viewBox.baseVal;
+        return {
+            x: (svgX - vb.x) / vb.width * rect.width,
+            y: (svgY - vb.y) / vb.height * rect.height,
+        };
+    }
+
+    return {
+        init,
+        resize,
+        // Explosion at territory (conquest)
+        conquest(territoryId, color) {
+            const t = TERRITORIES.find(tt => tt.id === territoryId);
+            if (!t) return;
+            const pos = boardToCanvas(t.cx, t.cy);
+            spawn(pos.x, pos.y, 40, [color, '#fff', '#ffd700'], { speed: 5, size: 5, upward: 2 });
+        },
+        // Sparks at territory (dice impact)
+        impact(territoryId, color) {
+            const t = TERRITORIES.find(tt => tt.id === territoryId);
+            if (!t) return;
+            const pos = boardToCanvas(t.cx, t.cy);
+            spawn(pos.x, pos.y, 15, [color || '#fff', '#ff6b6b'], { speed: 3, size: 3, gravity: 0.1 });
+        },
+        // Small puff (army placement)
+        puff(territoryId, color) {
+            const t = TERRITORIES.find(tt => tt.id === territoryId);
+            if (!t) return;
+            const pos = boardToCanvas(t.cx, t.cy);
+            spawn(pos.x, pos.y, 8, [color || '#aaa'], { speed: 1.5, size: 3, gravity: -0.02, upward: 1 });
+        },
+        // Confetti rain (victory)
+        confetti() {
+            if (!canvas) return;
+            const colors = ['#e74c3c', '#3498db', '#27ae60', '#f39c12', '#9b59b6', '#1abc9c', '#fff'];
+            for (let i = 0; i < 200; i++) {
+                particles.push({
+                    x: Math.random() * canvas.width,
+                    y: -20 - Math.random() * 100,
+                    vx: (Math.random() - 0.5) * 2,
+                    vy: 2 + Math.random() * 3,
+                    life: 1.0,
+                    decay: 0.003 + Math.random() * 0.005,
+                    size: 6 + Math.random() * 6,
+                    color: colors[Math.floor(Math.random() * colors.length)],
+                    gravity: 0.02,
+                    shape: 'rect',
+                });
+            }
+            if (!rafId) tick();
+        },
+    };
+})();
 
 const PHASE_NAMES = {
     "Setup": "Setup 1/2: Gebiete claimen",
@@ -79,6 +412,13 @@ function isValidSet(cards) {
 
 document.addEventListener('DOMContentLoaded', () => {
     initSetupScreen();
+    initMuteButton();
+    Particles.init();
+    Sound.loadAll();
+    // Unlock AudioContext on first user gesture (browser autoplay policy)
+    const unlockAudio = () => { Sound.unlock(); document.removeEventListener('click', unlockAudio); document.removeEventListener('keydown', unlockAudio); };
+    document.addEventListener('click', unlockAudio);
+    document.addEventListener('keydown', unlockAudio);
     document.getElementById('new-game').addEventListener('click', () => location.reload());
     document.getElementById('dice-submit').addEventListener('click', submitDice);
     document.getElementById('dice-cancel').addEventListener('click', () => {
@@ -177,6 +517,16 @@ function loadGame(event) {
 }
 
 // === Setup ===
+
+function initMuteButton() {
+    const btn = document.getElementById('mute-toggle');
+    if (!btn) return;
+    btn.textContent = Sound.muted ? '🔇' : '🔊';
+    btn.addEventListener('click', () => {
+        const muted = Sound.toggle();
+        btn.textContent = muted ? '🔇' : '🔊';
+    });
+}
 
 function initSetupScreen() {
     const versionEl = document.getElementById('build-version');
@@ -662,9 +1012,10 @@ function isDimmed(territoryId) {
         if (attackFrom === null) {
             return !(state.owner === cp && state.armies >= 2);
         }
+        // Source chosen: only the source and valid enemy targets stay bright,
+        // everything else (including own other territories) is dimmed.
         return territoryId !== attackFrom &&
-            !(state.owner !== cp && areAdjacent(attackFrom, territoryId)) &&
-            !(state.owner === cp && state.armies >= 2);
+            !(state.owner !== cp && areAdjacent(attackFrom, territoryId));
     }
     if (gameState.phase === 'Setup') return state.owner !== 255;
     if (gameState.phase === 'SetupPlace' || gameState.phase === 'Reinforce') return state.owner !== cp;
@@ -1644,6 +1995,138 @@ function maybeShowNotif(prev, curr, action) {
 
 // === API ===
 
+// Map a completed action + state transition to sounds and visual effects.
+function playActionEffects(action, prev, curr, success) {
+    if (!success) { Sound.error(); return; }
+
+    // --- Action-triggered sounds + effects ---
+    if (action) {
+        if (action.PlaceArmy !== undefined) {
+            const t = action.PlaceArmy.territory;
+            const owner = curr.territories[t].owner;
+            const color = curr.players[owner] ? curr.players[owner].color : '#aaa';
+            if (prev && prev.territories[t].owner === 255) {
+                Sound.placeClaim();
+                Particles.puff(t, color);
+            } else {
+                Sound.placeArmy();
+                Particles.puff(t, color);
+            }
+        }
+        if (action.Reinforce !== undefined) {
+            Sound.placeArmy();
+            const t = action.Reinforce.territory;
+            const owner = curr.territories[t].owner;
+            const color = curr.players[owner] ? curr.players[owner].color : '#aaa';
+            Particles.puff(t, color);
+        }
+        if (action.TradeCards !== undefined) Sound.tradeCards();
+        if (action.StartAttack !== undefined) {
+            Sound.startAttack();
+            // Spark at target territory
+            if (action.StartAttack.to !== undefined) {
+                Particles.impact(action.StartAttack.to, '#e74c3c');
+            }
+        }
+        if (action.RollDice !== undefined || action.ResolveAttack !== undefined) {
+            Sound.diceRoll();
+            // Extract dice values for 3D animation
+            let attDice = [], defDice = [];
+            if (action.ResolveAttack) {
+                attDice = action.ResolveAttack.attacker_dice || [];
+                defDice = action.ResolveAttack.defender_dice || [];
+            } else if (action.RollDice && curr.pending_dice) {
+                // Server-side dice: PendingDice has fields 'attacker'/'defender'
+                attDice = curr.pending_dice.attacker || [];
+                defDice = curr.pending_dice.defender || [];
+            }
+            // Show 3D dice animation
+            if (attDice.length > 0 || defDice.length > 0) {
+                Dice3D.roll(attDice, defDice, () => {
+                    // Impact particles + sound after dice land
+                    if (prev && prev.attack_from != null && prev.attack_to != null) {
+                        const attLoss = prev.territories[prev.attack_from].armies - curr.territories[prev.attack_from].armies;
+                        const defLoss = prev.territories[prev.attack_to].armies - curr.territories[prev.attack_to].armies;
+                        if (defLoss > 0) {
+                            Particles.impact(prev.attack_to, '#e74c3c');
+                            Sound.attackWin();
+                        }
+                        if (attLoss > 0) {
+                            Particles.impact(prev.attack_from, '#3498db');
+                            if (defLoss === 0) Sound.attackLose();
+                        }
+                    }
+                });
+            }
+        }
+        if (action.OccupyTerritory !== undefined) {
+            Sound.conquer();
+            // Big particle explosion at conquered territory
+            if (prev && prev.pending_move) {
+                const t = prev.pending_move.territory;
+                const owner = curr.territories[t].owner;
+                const color = curr.players[owner] ? curr.players[owner].color : '#fff';
+                Particles.conquest(t, color);
+            }
+        }
+        if (action.ResolveFortify !== undefined) Sound.fortify();
+        if (action.EndTurn !== undefined) Sound.endTurn();
+        if (action.ClaimMission !== undefined) {
+            Sound.victory();
+            Particles.confetti();
+        }
+    }
+
+    // --- State-transition effects (independent of action type) ---
+    if (!prev) return;
+
+    // Player change (hot-seat handoff)
+    if (prev.current_player !== curr.current_player && curr.phase !== 'GameOver') {
+        Sound.playerChange();
+    }
+
+    // Player eliminated
+    for (let i = 0; i < curr.players.length; i++) {
+        if (!prev.players[i].eliminated && curr.players[i].eliminated) {
+            Sound.eliminated();
+        }
+    }
+
+    // Territory conquered (owner changed, not during setup)
+    if (curr.phase !== 'Setup' && curr.phase !== 'SetupPlace') {
+        for (let i = 0; i < curr.territories.length; i++) {
+            if (prev.territories[i].owner !== curr.territories[i].owner &&
+                prev.territories[i].owner !== 255) {
+                flashTerritory(i);
+                const color = curr.players[curr.territories[i].owner]
+                    ? curr.players[curr.territories[i].owner].color : '#fff';
+                Particles.conquest(i, color);
+            }
+        }
+    }
+
+    // Game over
+    if (curr.phase === 'GameOver' && prev.phase !== 'GameOver') {
+        Sound.victory();
+        Particles.confetti();
+    }
+}
+
+// Brief glow flash on a territory (conquest feedback)
+function flashTerritory(territoryId) {
+    const t = TERRITORIES.find(tt => tt.id === territoryId);
+    if (!t) return;
+    const circle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+    circle.setAttribute('cx', t.cx);
+    circle.setAttribute('cy', t.cy);
+    circle.setAttribute('r', '30');
+    circle.setAttribute('class', 'conquest-flash');
+    document.getElementById('board').appendChild(circle);
+    setTimeout(() => {
+        if (circle.parentNode) circle.parentNode.removeChild(circle);
+    }, 800);
+}
+
 async function sendAction(action, onSuccess, showResult) {
     try {
         // Buffer current state for undo (only overwritten on success)
@@ -1669,9 +2152,11 @@ async function sendAction(action, onSuccess, showResult) {
                 showNotif('Würfelergebnis', data.message, null);
             }
             maybeShowNotif(prev, gameState, action);
+            playActionEffects(action, prev, gameState, true);
             if (onSuccess) onSuccess();
         } else {
             showMessage(data.message);
+            playActionEffects(action, gameState, gameState, false);
         }
     } catch (e) {
         showMessage('Fehler: ' + e.message);

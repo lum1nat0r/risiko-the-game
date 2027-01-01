@@ -30,6 +30,21 @@ pub layer RisikoApp: http.App needs { std.sys.Fs } {
         b.add(http.Method.Get, "/map-data.js", 3u32)?
         b.add(http.Method.Post, "/api/new", 4u32)?
         b.add(http.Method.Post, "/api/action", 5u32)?
+        // Sound files (binary WAV)
+        b.add(http.Method.Get, "/sounds/place-claim.wav", 10u32)?
+        b.add(http.Method.Get, "/sounds/place-army.wav", 11u32)?
+        b.add(http.Method.Get, "/sounds/trade-cards.wav", 12u32)?
+        b.add(http.Method.Get, "/sounds/start-attack.wav", 13u32)?
+        b.add(http.Method.Get, "/sounds/dice-roll.wav", 14u32)?
+        b.add(http.Method.Get, "/sounds/attack-win.wav", 15u32)?
+        b.add(http.Method.Get, "/sounds/attack-lose.wav", 16u32)?
+        b.add(http.Method.Get, "/sounds/conquer.wav", 17u32)?
+        b.add(http.Method.Get, "/sounds/fortify.wav", 18u32)?
+        b.add(http.Method.Get, "/sounds/end-turn.wav", 19u32)?
+        b.add(http.Method.Get, "/sounds/player-change.wav", 20u32)?
+        b.add(http.Method.Get, "/sounds/eliminated.wav", 21u32)?
+        b.add(http.Method.Get, "/sounds/victory.wav", 22u32)?
+        b.add(http.Method.Get, "/sounds/error.wav", 23u32)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
@@ -40,8 +55,34 @@ pub layer RisikoApp: http.App needs { std.sys.Fs } {
             3u32 => serve_static("map-data.js", "application/javascript; charset=utf-8"),
             4u32 => handle_new_game(mut req),
             5u32 => handle_action(mut req),
+            10u32 => serve_binary("sounds/place-claim.wav"),
+            11u32 => serve_binary("sounds/place-army.wav"),
+            12u32 => serve_binary("sounds/trade-cards.wav"),
+            13u32 => serve_binary("sounds/start-attack.wav"),
+            14u32 => serve_binary("sounds/dice-roll.wav"),
+            15u32 => serve_binary("sounds/attack-win.wav"),
+            16u32 => serve_binary("sounds/attack-lose.wav"),
+            17u32 => serve_binary("sounds/conquer.wav"),
+            18u32 => serve_binary("sounds/fortify.wav"),
+            19u32 => serve_binary("sounds/end-turn.wav"),
+            20u32 => serve_binary("sounds/player-change.wav"),
+            21u32 => serve_binary("sounds/eliminated.wav"),
+            22u32 => serve_binary("sounds/victory.wav"),
+            23u32 => serve_binary("sounds/error.wav"),
             _ => http.Response.status(404u16),
         }
+    }
+}
+
+priv fn serve_binary(fp: str) -> http.Response needs { std.sys.Fs } {
+    let full_path = "web/${fp}"
+    try {
+        let content = std.sys.Fs.read(full_path)?
+        http.Response.bytes(200u16, move content)
+            .with_content_type("audio/wav")
+            .with_header("Cache-Control", "public, max-age=86400")
+    } catch {
+        std.sys.IoError { .. } => http.Response.status(404u16),
     }
 }
 

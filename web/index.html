@@ -52,10 +52,12 @@
                 <div id="current-player"></div>
                 <div id="phase-indicator"></div>
                 <div id="armies-available"></div>
+                <button id="mute-toggle" class="btn-secondary" type="button" title="Sound an/aus">🔊</button>
             </header>
             <div id="player-bar"></div>
             <main id="board-container">
                 <svg id="board" viewBox="0 0 820 560" preserveAspectRatio="xMidYMid meet"></svg>
+                <canvas id="particle-canvas"></canvas>
             </main>
             <footer id="game-footer">
                 <div id="message"></div>
@@ -237,7 +239,10 @@
             </div>
         </div>
 
-        <!-- Game Over Modal -->
+        <!-- 3D Dice Overlay -->
+    <div id="dice-3d-overlay" class="hidden"></div>
+
+    <!-- Game Over Modal -->
         <div id="gameover-modal" class="modal hidden">
             <div class="modal-content">
                 <h1 id="winner-text"></h1>
