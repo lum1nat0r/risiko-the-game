@@ -487,7 +487,8 @@ priv fn occupy_territory(mut s: risiko.state.GameState, armies: u8) -> ActionRes
     risiko.state.check_winner(mut s)
     ok("Territory occupied")
 }
-// Draw a card when the attack phase ends after a conquest (official: end of turn, 1 card max).
+// Draw a card at end of turn if at least one territory was conquered.
+// Official rules: 1 card max per turn, drawn at the very end of the turn.
 priv fn draw_earned_card(mut s: risiko.state.GameState) {
     if s.conquered_this_turn && !s.card_drawn {
         let card = risiko.state.draw_card(mut s)
@@ -505,7 +506,7 @@ priv fn end_attack(mut s: risiko.state.GameState) -> ActionResult {
     if s.must_trade_now {
         return err("You must trade in cards first")
     }
-    draw_earned_card(mut s)
+    // Card is drawn at end of turn (end_turn), not here — official rules.
     s.attack_from = .None
     s.attack_to = .None
     if s.phase != .GameOver {
@@ -760,7 +761,7 @@ test "must trade at five cards blocks attack" {
     assert r2.success
 }
 
-test "card drawn on conquest at end attack" {
+test "card drawn at end of turn after conquest" {
     let s = new_test_state()
     s.phase = .Attack
     s.current_player = 0
@@ -770,25 +771,54 @@ test "card drawn on conquest at end attack" {
     s.territories[0].armies = 5
     s.territories[1].owner = 1
     s.territories[1].armies = 1
+    // Give player 1 another territory so the game does not end
+    s.territories[2].owner = 1
+    s.territories[2].armies = 1
     let r = apply_action(mut s, .ResolveAttack { attacker_dice: [6], defender_dice: [1] })
     assert r.success
     assert s.conquered_this_turn
     assert s.pending_move is .Some(_)
-    // other actions blocked until occupation
-    let blocked = apply_action(mut s, .EndAttack)
-    assert !blocked.success
     let occ = apply_action(mut s, .OccupyTerritory { armies: 3 })
     assert occ.success
-    assert s.territories[1].armies == 3
-    assert s.territories[0].armies == 2
+    // EndAttack does NOT draw the card — official rules: end of turn
     let deck_before = s.deck.len()
     let e = apply_action(mut s, .EndAttack)
     assert e.success
+    assert s.players[0].cards.len() == 0
+    assert s.deck.len() == deck_before
+    assert s.phase == .Fortify
+    // EndTurn draws the card
+    let e2 = apply_action(mut s, .EndTurn)
+    assert e2.success
     assert s.players[0].cards.len() == 1
     assert s.deck.len() == deck_before - 1
-    // Last opponent eliminated -> check_winner already set GameOver.
-    // end_attack draws the card but does not override the GameOver phase.
+}
+
+test "no card drawn when game ends during attack" {
+    let s = new_test_state()
+    s.phase = .Attack
+    s.current_player = 0
+    s.attack_from = .Some(0)
+    s.attack_to = .Some(1)
+    s.territories[0].owner = 0
+    s.territories[0].armies = 5
+    s.territories[1].owner = 1
+    s.territories[1].armies = 1
+    // Player 1 has only this one territory — eliminating them ends the game
+    let r = apply_action(mut s, .ResolveAttack { attacker_dice: [6], defender_dice: [1] })
+    assert r.success
+    let occ = apply_action(mut s, .OccupyTerritory { armies: 3 })
+    assert occ.success
     assert s.phase == .GameOver
+    // EndAttack still works in GameOver but draws no card
+    let deck_before = s.deck.len()
+    let e = apply_action(mut s, .EndAttack)
+    assert e.success
+    assert s.players[0].cards.len() == 0
+    assert s.deck.len() == deck_before
+    // EndTurn is rejected in GameOver
+    let e2 = apply_action(mut s, .EndTurn)
+    assert !e2.success
 }
 
 test "elimination transfers cards and forces trade at six" {
