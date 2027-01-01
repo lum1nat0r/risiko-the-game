@@ -252,33 +252,316 @@ function renderPlayerBar() {
 function renderBoard() {
     const svg = document.getElementById('board');
     svg.innerHTML = '';
-    drawConnections(svg);
     for (const t of TERRITORIES) {
         drawTerritory(svg, t);
     }
+    // On top of the fills so the short border segments stay visible;
+    // pointer-events none keeps territory clicks working.
+    drawConnections(svg);
 }
 
-function drawConnections(svg) {
+// Attack connections are short segments between the borders of adjacent
+// territories instead of center-to-center lines. For each pair the code
+// evaluates candidate border spots and picks one that (a) does not cross any
+// third country, (b) reaches deep enough into both countries and
+// (c) sits close to the line between the two centers. The geometry is
+// static, so it is computed once and cached. Pairs whose borders are far
+// apart (Alaska <-> Kamchatka) wrap around the map and get a dashed stub to
+// the nearest vertical map edge.
+const CONN_EXT = 8;          // wrap-stub reach into the country
+const CONN_WRAP_DIST = 100;  // border distance above which a pair wraps
+const CONN_TARGET_PEN = 6;   // desired penetration into each country
+const CONN_HARD_STOP = 14;   // stop evaluating past the first clean candidate
+const CONN_D_WINDOW = 8;     // placement window on border distance
+const CONN_MAX_CANDS = 24;   // cap evaluated candidates per pair
+const CONN_TIERS = [5, 3, 1.5, 0]; // penetration tiers, best first
+const MAP_W = 820;
+let connCache = null;
+let connPending = false;
+let connGeo = null;
+
+function polyPoints(path) {
+    const pts = [];
+    const re = /[ML](-?[\d.]+),(-?[\d.]+)/g;
+    let m;
+    while ((m = re.exec(path)) !== null) pts.push([parseFloat(m[1]), parseFloat(m[2])]);
+    return pts;
+}
+
+function closestOnSeg(p, a, b) {
+    const dx = b[0] - a[0], dy = b[1] - a[1];
+    const l2 = dx * dx + dy * dy;
+    if (l2 === 0) return a;
+    let t = ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2;
+    t = Math.max(0, Math.min(1, t));
+    return [a[0] + t * dx, a[1] + t * dy];
+}
+
+// Closest point on the polygon boundary to p. Edge bounding boxes prune
+// edges that cannot beat the best distance found so far (exact, just fast).
+function closestOnPoly(p, poly, ebs) {
+    let best = null, bd2 = Infinity;
+    for (let i = 0; i < poly.length; i++) {
+        const bb = ebs[i];
+        const dx = Math.max(bb[0] - p[0], 0, p[0] - bb[2]);
+        const dy = Math.max(bb[1] - p[1], 0, p[1] - bb[3]);
+        if (dx * dx + dy * dy >= bd2) continue;
+        const q = closestOnSeg(p, poly[i], poly[(i + 1) % poly.length]);
+        const d2 = (p[0] - q[0]) * (p[0] - q[0]) + (p[1] - q[1]) * (p[1] - q[1]);
+        if (d2 < bd2) { bd2 = d2; best = q; }
+    }
+    return { q: best, d: Math.sqrt(bd2) };
+}
+
+// Distance from p to the polygon boundary (same pruning as closestOnPoly).
+function distToBoundary(p, poly, ebs) {
+    let bd2 = Infinity;
+    for (let i = 0; i < poly.length; i++) {
+        const bb = ebs[i];
+        const dx = Math.max(bb[0] - p[0], 0, p[0] - bb[2]);
+        const dy = Math.max(bb[1] - p[1], 0, p[1] - bb[3]);
+        if (dx * dx + dy * dy >= bd2) continue;
+        const q = closestOnSeg(p, poly[i], poly[(i + 1) % poly.length]);
+        const d2 = (p[0] - q[0]) * (p[0] - q[0]) + (p[1] - q[1]) * (p[1] - q[1]);
+        if (d2 < bd2) bd2 = d2;
+    }
+    return Math.sqrt(bd2);
+}
+
+// Parsed polygons, per-edge bounding boxes and per-territory bounding boxes.
+function connGeometry() {
+    if (connGeo) return connGeo;
+    const polys = {}, edgeBbs = {}, bboxes = {};
+    for (const t of TERRITORIES) {
+        const poly = polyPoints(t.path);
+        polys[t.id] = poly;
+        const ebs = [];
+        let minx = Infinity, miny = Infinity, maxx = -Infinity, maxy = -Infinity;
+        for (let i = 0; i < poly.length; i++) {
+            const a = poly[i], b = poly[(i + 1) % poly.length];
+            ebs.push([Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[0], b[0]), Math.max(a[1], b[1])]);
+            minx = Math.min(minx, a[0]); maxx = Math.max(maxx, a[0]);
+            miny = Math.min(miny, a[1]); maxy = Math.max(maxy, a[1]);
+        }
+        edgeBbs[t.id] = ebs;
+        bboxes[t.id] = [minx, miny, maxx, maxy];
+    }
+    connGeo = { polys: polys, edgeBbs: edgeBbs, bboxes: bboxes };
+    return connGeo;
+}
+
+// One connection = array of [x1, y1, x2, y2, dashed] segments.
+function buildConnection(t, n, geo) {
+    const A = geo.polys[t.id], B = geo.polys[n.id];
+    const eA = geo.edgeBbs[t.id], eB = geo.edgeBbs[n.id];
+    const raw = [];
+    for (const p of A) { const r = closestOnPoly(p, B, eB); raw.push({ p: p, q: r.q, d: r.d }); }
+    for (const q of B) { const r = closestOnPoly(q, A, eA); raw.push({ p: r.q, q: q, d: r.d }); }
+    raw.sort((a, b) => a.d - b.d);
+    if (raw[0].d > CONN_WRAP_DIST) return [edgeStub(t, A), edgeStub(n, B)];
+    // Dedupe near-identical candidates (2-unit grid on the midpoint).
+    const seen = new Set(), cands = [];
+    for (const c of raw) {
+        const key = Math.round((c.p[0] + c.q[0]) / 4) + ',' + Math.round((c.p[1] + c.q[1]) / 4);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        cands.push(c);
+    }
+    const cA = [t.cx, t.cy], cB = [n.cx, n.cy];
+    const evaled = [];
+    let firstCleanD = null, evaluated = 0;
+    for (const c of cands) {
+        if (evaluated >= CONN_MAX_CANDS) break;
+        if (firstCleanD !== null && c.d > firstCleanD + CONN_HARD_STOP) break;
+        evaluated++;
+        const ia = inlandPoint(c.p, t, A, eA);
+        const ib = inlandPoint(c.q, n, B, eB);
+        if (!ia || !ib) continue;
+        c.s = ia.q; c.e = ib.q;
+        c.minPen = Math.min(ia.pen, ib.pen);
+        // Placement axis: distance of the spot to the center-center line.
+        const mid = [(c.p[0] + c.q[0]) / 2, (c.p[1] + c.q[1]) / 2];
+        const aq = closestOnSeg(mid, cA, cB);
+        c.axis = Math.sqrt((mid[0] - aq[0]) * (mid[0] - aq[0]) + (mid[1] - aq[1]) * (mid[1] - aq[1]));
+        const seg = [c.s[0], c.s[1], c.e[0], c.e[1]];
+        let cross = 0;
+        for (const c2 of TERRITORIES) {
+            if (c2.id === t.id || c2.id === n.id) continue;
+            cross += segCrossCount(seg, c2.id, geo);
+        }
+        c.cross = cross;
+        evaled.push(c);
+        if (cross === 0 && firstCleanD === null) firstCleanD = c.d;
+    }
+    if (!evaled.length) {
+        // Fallback: closest border points with a fixed nudge towards centers.
+        const c = cands[0];
+        const s = extendTowards(c.p, t), e = extendTowards(c.q, n);
+        return [[s[0], s[1], e[0], e[1], false]];
+    }
+    let pool = evaled.filter(c => c.cross === 0);
+    if (!pool.length) {
+        // No crossing-free route exists: take the least intrusive one.
+        pool = evaled.slice().sort((a, b) => a.cross - b.cross || b.minPen - a.minPen).slice(0, 1);
+    } else {
+        // Deepest penetration tier first, then shortest connections, then
+        // the spot closest to the center axis.
+        let tiered = null;
+        for (const tier of CONN_TIERS) {
+            const p2 = pool.filter(c => c.minPen >= tier);
+            if (p2.length) { tiered = p2; break; }
+        }
+        pool = tiered || pool;
+        const minD = Math.min(...pool.map(c => c.d));
+        pool = pool.filter(c => c.d <= minD + CONN_D_WINDOW);
+    }
+    pool.sort((a, b) => a.axis - b.axis);
+    const pick = pool[0];
+    return [[pick.s[0], pick.s[1], pick.e[0], pick.e[1], false]];
+}
+
+// Walk from border point p towards the territory center until the point lies
+// at least CONN_TARGET_PEN inside; returns the deepest point found. Null if
+// the ray never enters the polygon (concave coast).
+function inlandPoint(p, t, poly, ebs) {
+    const dx = t.cx - p[0], dy = t.cy - p[1];
+    const l = Math.sqrt(dx * dx + dy * dy) || 1;
+    const maxTravel = Math.min(l * 0.55, 18);
+    let best = null, bestPen = -1;
+    for (let travel = 5; travel <= maxTravel; travel += 3) {
+        const q = [p[0] + dx / l * travel, p[1] + dy / l * travel];
+        if (!inPoly(q, poly)) continue;
+        const pen = distToBoundary(q, poly, ebs);
+        if (pen > bestPen) { bestPen = pen; best = q; }
+        if (pen >= CONN_TARGET_PEN) return { q: q, pen: pen };
+    }
+    return best ? { q: best, pen: bestPen } : null;
+}
+
+// How strongly the segment intrudes into territory cId: exact count of
+// proper edge intersections plus fine sampling for vertex grazes and thin
+// slivers. Used to keep connectors from crossing third countries.
+function segCrossCount(s, cId, geo) {
+    const bb = geo.bboxes[cId];
+    if (Math.max(s[0], s[2]) < bb[0] || Math.min(s[0], s[2]) > bb[2] ||
+        Math.max(s[1], s[3]) < bb[1] || Math.min(s[1], s[3]) > bb[3]) return 0;
+    const poly = geo.polys[cId];
+    const p1 = [s[0], s[1]], p2 = [s[2], s[3]];
+    let cnt = 0;
+    for (let i = 0; i < poly.length; i++) {
+        if (properIntersect(p1, p2, poly[i], poly[(i + 1) % poly.length])) cnt++;
+    }
+    if (cnt >= 2) return cnt;
+    const len = Math.sqrt((s[2] - s[0]) * (s[2] - s[0]) + (s[3] - s[1]) * (s[3] - s[1]));
+    const steps = Math.max(2, Math.ceil(len / 0.6));
+    for (let i = 1; i < steps; i++) {
+        const t = i / steps;
+        if (inPoly([s[0] + (s[2] - s[0]) * t, s[1] + (s[3] - s[1]) * t], poly)) cnt++;
+    }
+    return cnt;
+}
+
+function orient(ax, ay, bx, by, cx, cy) {
+    return (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+}
+
+// Strict segment-segment intersection (endpoint touches don't count).
+function properIntersect(p1, p2, p3, p4) {
+    const d1 = orient(p3[0], p3[1], p4[0], p4[1], p1[0], p1[1]);
+    const d2 = orient(p3[0], p3[1], p4[0], p4[1], p2[0], p2[1]);
+    const d3 = orient(p1[0], p1[1], p2[0], p2[1], p3[0], p3[1]);
+    const d4 = orient(p1[0], p1[1], p2[0], p2[1], p4[0], p4[1]);
+    return d1 !== 0 && d2 !== 0 && d3 !== 0 && d4 !== 0 &&
+        ((d1 > 0) !== (d2 > 0)) && ((d3 > 0) !== (d4 > 0));
+}
+
+// Fixed nudge from a border point towards the center (fallback only).
+function extendTowards(p, t) {
+    const dx = t.cx - p[0], dy = t.cy - p[1];
+    const l = Math.sqrt(dx * dx + dy * dy) || 1;
+    const e = Math.min(CONN_EXT, l);
+    return [p[0] + dx / l * e, p[1] + dy / l * e];
+}
+
+// Ray-casting point-in-polygon test.
+function inPoly(p, poly) {
+    let inside = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+        const a = poly[i], b = poly[j];
+        if ((a[1] > p[1]) !== (b[1] > p[1]) &&
+            p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0]) inside = !inside;
+    }
+    return inside;
+}
+
+// Dashed horizontal stub from the nearer vertical map edge to just inside
+// the territory border at label height (wrap-around connections).
+function edgeStub(t, poly) {
+    const left = t.cx < MAP_W / 2;
+    const edgeX = left ? 0 : MAP_W;
+    let crossX = t.cx;
+    for (let i = 0; i < poly.length; i++) {
+        const a = poly[i], b = poly[(i + 1) % poly.length];
+        if (a[1] === b[1] || (a[1] - t.cy) * (b[1] - t.cy) > 0) continue;
+        const x = a[0] + (t.cy - a[1]) / (b[1] - a[1]) * (b[0] - a[0]);
+        if (left ? (x > edgeX && x < crossX) : (x < edgeX && x > crossX)) crossX = x;
+    }
+    const dir = left ? 1 : -1;
+    return [edgeX, t.cy, crossX + dir * CONN_EXT, t.cy, true];
+}
+
+function getConnections() {
+    if (connCache) return connCache;
+    const geo = connGeometry();
+    const segs = [];
     const drawn = new Set();
     for (const t of TERRITORIES) {
-        const neighbors = getNeighbors(t.id);
-        for (const nId of neighbors) {
+        for (const nId of getNeighbors(t.id)) {
             const key = [t.id, nId].sort().join('-');
             if (drawn.has(key)) continue;
             drawn.add(key);
             const n = TERRITORIES.find(x => x.id === nId);
             if (!n) continue;
-            const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
-            line.setAttribute('x1', t.cx);
-            line.setAttribute('y1', t.cy);
-            line.setAttribute('x2', n.cx);
-            line.setAttribute('y2', n.cy);
-            line.setAttribute('stroke', '#2a4a6a');
-            line.setAttribute('stroke-width', '0.8');
-            line.setAttribute('opacity', '0.25');
-            svg.appendChild(line);
+            segs.push(...buildConnection(t, n, geo));
         }
     }
+    connCache = segs;
+    return segs;
+}
+
+function drawConnections(svg) {
+    if (!connCache) {
+        // The geometry costs a few hundred ms; compute it off the first
+        // render so the board appears immediately and connectors pop in.
+        if (!connPending) {
+            connPending = true;
+            setTimeout(() => {
+                connPending = false;
+                getConnections();
+                if (gameState) render();
+            }, 30);
+        }
+        return;
+    }
+    const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+    g.setAttribute('pointer-events', 'none');
+    // Fade together with the board so connectors don't stay bright while
+    // everything else is dimmed.
+    const dimmed = gameState && TERRITORIES.some(t => isDimmed(t.id));
+    g.setAttribute('opacity', dimmed ? '0.15' : '0.5');
+    for (const s of getConnections()) {
+        const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+        line.setAttribute('x1', s[0].toFixed(1));
+        line.setAttribute('y1', s[1].toFixed(1));
+        line.setAttribute('x2', s[2].toFixed(1));
+        line.setAttribute('y2', s[3].toFixed(1));
+        line.setAttribute('stroke', '#fff');
+        line.setAttribute('stroke-width', '1.4');
+        line.setAttribute('stroke-linecap', 'round');
+        if (s[4]) line.setAttribute('stroke-dasharray', '4 3');
+        g.appendChild(line);
+    }
+    svg.appendChild(g);
 }
 
 // Attack selection happens in two states: Reinforce with 0 armies left and
@@ -579,6 +862,12 @@ function showDiceModal() {
     document.getElementById('dice-count-step').classList.remove('hidden');
     document.getElementById('dice-value-step').classList.add('hidden');
     document.getElementById('dice-modal').classList.remove('hidden');
+    // Both sides can only roll one die: no count choice, straight to values.
+    if (maxAttackerDice === 1 && maxDefenderDice === 1) {
+        attackerDiceCount = 1;
+        defenderDiceCount = 1;
+        diceCountNext();
+    }
 }
 
 function renderCountButtons(containerId, max, type) {
