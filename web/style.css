@@ -374,6 +374,11 @@ body {
     text-align: center;
 }
 
+.save-load-section {
+    margin-top: 12px;
+    text-align: center;
+}
+
 .modal-buttons {
     display: flex;
     gap: 8px;

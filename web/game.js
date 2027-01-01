@@ -1,6 +1,6 @@
 // Risiko - Game Frontend
 
-const BUILD_VERSION = '2024-server-side-dice';
+const BUILD_VERSION = '2024-save-load';
 
 window.addEventListener('error', (e) => {
     const msgEl = document.getElementById('message');
@@ -113,8 +113,47 @@ document.addEventListener('DOMContentLoaded', () => {
         document.getElementById('claim-modal').classList.add('hidden');
         sendAction("ClaimMission");
     });
+    document.getElementById('load-file').addEventListener('change', loadGame);
     buildMissionsList();
 });
+
+// === Save / Load ===
+
+function saveGame() {
+    if (!gameState) return;
+    const json = JSON.stringify(gameState, null, 2);
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'risiko-save-' + Date.now() + '.json';
+    a.click();
+    URL.revokeObjectURL(url);
+}
+
+function loadGame(event) {
+    const file = event.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (e) => {
+        try {
+            const state = JSON.parse(e.target.result);
+            // Basic validation: must have players and territories
+            if (!state.players || !state.territories || !state.phase) {
+                alert('Ungültiger Spielstand: Pflichtfelder fehlen.');
+                return;
+            }
+            gameState = state;
+            document.getElementById('setup-screen').classList.add('hidden');
+            document.getElementById('game-screen').classList.remove('hidden');
+            render();
+        } catch (err) {
+            alert('Fehler beim Laden: ' + err.message);
+        }
+    };
+    reader.readAsText(file);
+    event.target.value = '';
+}
 
 // === Setup ===
 
@@ -773,6 +812,7 @@ function renderFooter() {
     if (gameState.log.length > 0) {
         msgEl.textContent = gameState.log[gameState.log.length - 1];
     }
+    addButton(buttonsEl, 'Speichern', () => saveGame(), 'btn-action btn-secondary');
     if (phase === 'GameOver') return;
 
     // Mission mode: view + claim buttons
