@@ -148,6 +148,17 @@ const Sound = (() => {
         warning()     { tone(880, 0.12, 'square', 0.08); tone(880, 0.12, 'square', 0.08, null, 0.18); },
         undo()        { tone(900, 0.18, 'sawtooth', 0.07, 180); },
         confirm()     { tone(660, 0.07, 'sine', 0.1); tone(990, 0.1, 'sine', 0.1, null, 0.08); },
+        // --- Category 3: Victory fanfare ---
+        fanfare() {
+            tone(261.63, 0.2, 'square', 0.1);
+            tone(329.63, 0.2, 'square', 0.1, null, 0.15);
+            tone(392.00, 0.2, 'square', 0.1, null, 0.30);
+            tone(523.25, 0.5, 'square', 0.1, null, 0.45);
+            tone(261.63, 1.5, 'sawtooth', 0.04, null, 0.7);
+            tone(329.63, 1.5, 'sawtooth', 0.04, null, 0.7);
+            tone(392.00, 1.5, 'sawtooth', 0.04, null, 0.7);
+            tone(523.25, 1.5, 'sawtooth', 0.04, null, 0.7);
+        },
     };
 })();
 
@@ -2165,6 +2176,7 @@ function playActionEffects(action, prev, curr, success) {
     // Game over
     if (curr.phase === 'GameOver' && prev.phase !== 'GameOver') {
         Sound.victory();
+        Sound.fanfare();
         Particles.confetti();
     }
 }

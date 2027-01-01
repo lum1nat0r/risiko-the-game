@@ -48,12 +48,18 @@ Alle Sounds synthetisiert via Web Audio API (Oszillatoren) in der Sound-Modul in
 - blood check: OK
 - blood test: 39/39 passed
 
-## Kategorie 3: Ambient & Musik (OFFEN)
-| # | Event | Idee |
-|---|---|---|
-| 23 | Hintergrundmusik | Dezente, schleifende Strategie-Musik (Loop), lautstärke-reduziert |
-| 24 | Anspannungs-Musik beim Würfeln | Kurzer Tension-Buildup vor dem Würfelergebnis |
-| 25 | Sieg-Musik | Epischer Abschluss-Track beim GameOver |
+## Kategorie 3: Ambient & Musik (TEILWEISE ERLEDIGT)
+
+| # | Event | Status | Umsetzung |
+|---|---|---|---|
+| 23 | Hintergrundmusik | Entfernt | — |
+| 24 | Anspannungs-Musik beim Würfeln | Entfernt | — |
+| 25 | Sieg-Musik | ERLEDIGT | fanfare() — C-E-G-C Melodie + C-Dur Schlussakkord, GameOver-Transition in playActionEffects() |
+
+### Verifiziert
+- node --check game.js: OK
+- blood check: OK
+- blood test: 39/39 passed
 
 ## TechnischeNotizen
 - Web Audio API (AudioContext) für synthetisierte Sounds — keine externen Dateien
