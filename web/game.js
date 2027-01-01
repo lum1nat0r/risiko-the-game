@@ -2110,6 +2110,11 @@ function playActionEffects(action, prev, curr, success) {
             }
             // Show 3D dice animation
             if (attDice.length > 0 || defDice.length > 0) {
+                // Server dice: hide confirm modal during animation, show after
+                const isServerRoll = action.RollDice !== undefined;
+                if (isServerRoll) {
+                    document.getElementById('dice-confirm-modal').classList.add('hidden');
+                }
                 Dice3D.roll(attDice, defDice, () => {
                     // Impact particles + sound after dice land
                     if (prev && prev.attack_from != null && prev.attack_to != null) {
@@ -2124,6 +2129,7 @@ function playActionEffects(action, prev, curr, success) {
                             if (defLoss === 0) Sound.attackLose();
                         }
                     }
+                    if (isServerRoll) maybeShowDiceConfirmModal();
                 });
             }
         }
